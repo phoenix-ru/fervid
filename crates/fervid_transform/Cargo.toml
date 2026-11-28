@@ -27,5 +27,6 @@ indexmap = "2.10.0"
 enum_dispatch = "0.3.13"
 
 [dev-dependencies]
+fervid_parser = { path = "../fervid_parser" }
 swc_ecma_codegen = { workspace = true }
 swc_ecma_parser = { workspace = true }

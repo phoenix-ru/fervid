@@ -1018,6 +1018,7 @@ dependencies = [
  "enum_dispatch",
  "fervid_core",
  "fervid_css",
+ "fervid_parser",
  "flagset",
  "fxhash",
  "indexmap",

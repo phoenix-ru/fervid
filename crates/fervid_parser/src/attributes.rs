@@ -66,6 +66,86 @@ impl SfcParser<'_, '_, '_> {
         false
     }
 
+    /// Locates the source span of an attribute value per HTML syntax: name, optional
+    /// whitespace, `=`, optional whitespace, quoted or unquoted value.
+    /// E.g. for `v-for="item in items"` the result should cover `item in items`.
+    /// Returns `None` when the attribute text is not available in the parser input or the
+    /// value cannot be located, callers must not treat the attribute span as the value span.
+    fn get_attribute_value_span(&self, raw_attribute: &Attribute) -> Option<Span> {
+        let attr_span = raw_attribute.span;
+        // SWC spans are one-based, `self.input` indices are zero-based
+        let attr_start = (attr_span.lo.0 as usize).checked_sub(1)?;
+        let attr_end = (attr_span.hi.0 as usize).checked_sub(1)?;
+        let attr_text = self.input.get(attr_start..attr_end)?;
+
+        // Attribute names contain no `=`, so the first one separates the name from the value
+        let eq_idx = attr_text.find('=')?;
+        let after_eq = attr_text.get(eq_idx + 1..)?;
+        let is_html_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r');
+        let space_len = after_eq
+            .find(|c: char| !is_html_space(c))
+            .unwrap_or(after_eq.len());
+        let mut value_start = eq_idx + 1 + space_len;
+        let value_end = match attr_text.as_bytes().get(value_start) {
+            Some(quote @ (b'"' | b'\'')) => {
+                value_start = value_start.checked_add(1)?;
+                let closing_idx = attr_text.len().checked_sub(1)?;
+                if attr_text.as_bytes().get(closing_idx) == Some(quote) {
+                    closing_idx
+                } else {
+                    // Unterminated quoted value at EOF ends together with the attribute span
+                    attr_text.len()
+                }
+            }
+            _ => attr_text.len(),
+        };
+
+        Some(Span::new(
+            BytePos(attr_start as u32 + value_start as u32 + 1),
+            BytePos(attr_start as u32 + value_end as u32 + 1),
+        ))
+    }
+
+    /// Locates the source span of an attribute value per HTML syntax: the name, optional HTML
+    /// whitespace, `=`, optional HTML whitespace, then a quoted or unquoted value.
+    /// E.g. for `v-for="item in items"` the result covers `item in items` only.
+    /// Returns `None` when the attribute text is not available in the parser input or the
+    /// value cannot be located; callers must not treat the attribute span as the value span.
+    fn get_attribute_value_span(&self, raw_attribute: &Attribute) -> Option<Span> {
+        let attr_span = raw_attribute.span;
+        // SWC spans are one-based, `self.input` indices are zero-based
+        let attr_start = (attr_span.lo.0 as usize).checked_sub(1)?;
+        let attr_end = (attr_span.hi.0 as usize).checked_sub(1)?;
+        let attr_text = self.input.get(attr_start..attr_end)?;
+
+        // Attribute names contain no `=`, so the first one separates the name from the value
+        let eq_idx = attr_text.find('=')?;
+        let after_eq = attr_text.get(eq_idx + 1..)?;
+        let is_html_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r');
+        let space_len = after_eq
+            .find(|c: char| !is_html_space(c))
+            .unwrap_or(after_eq.len());
+        let mut value_start = eq_idx + 1 + space_len;
+        let value_end = match attr_text.as_bytes().get(value_start) {
+            Some(quote @ (b'"' | b'\'')) => {
+                value_start = value_start.checked_add(1)?;
+                let closing_idx = attr_text.len().checked_sub(1)?;
+                if attr_text.as_bytes().get(closing_idx) == Some(quote) {
+                    closing_idx
+                } else {
+                    // Unterminated quoted value at EOF ends together with the attribute span
+                    attr_text.len()
+                }
+            }
+            _ => attr_text.len(),
+        };
+
+        Some(Span::new(
+            BytePos(attr_start as u32 + value_start as u32 + 1),
+            BytePos(attr_start as u32 + value_end as u32 + 1),
+        ))
+    }
+
     /// Returns `true` if it was recognized as a directive (regardless if it was successfully parsed)
     pub fn try_parse_directive(
         &mut self,
@@ -453,7 +533,28 @@ impl SfcParser<'_, '_, '_> {
             "for" => {
                 let value = expect_value!();
 
-                let for_parse_result = match parse_v_for(value, span, &self.comments) {
+                // Inner expression spans must use the actual value start, not the attribute start
+                let value_span = match self.get_attribute_value_span(&raw_attribute) {
+                    Some(value_span) => value_span,
+                    None => {
+                        bail!(ParseErrorKind::DirectiveSyntax);
+                    }
+                };
+                // Lex the raw source slice when it matches the SWC-decoded value modulo HTML
+                // newline normalization (CR/CRLF -> LF): those bytes are JS line terminators,
+                // so the token stream is identical and token spans index the real source
+                // exactly. A raw `&` is not proof of decoding (a plain `&&` stays literal),
+                // and NUL is replaced by U+FFFD, so only demonstrated character equality
+                // selects the raw slice. Values with real character references keep the
+                // decoded string so expression semantics stay correct, with inner spans
+                // drifting like the upstream decoded-value model does.
+                let expr_input: &str = self
+                    .input
+                    .get(value_span.lo.0 as usize - 1..value_span.hi.0 as usize - 1)
+                    .filter(|raw_slice| newline_normalized_eq(raw_slice, value))
+                    .unwrap_or(value.as_str());
+
+                let for_parse_result = match parse_v_for(expr_input, value_span, &self.comments) {
                     Ok(result) => result,
                     Err(e) => {
                         // Not really a `js` error, but that macro is convenient here
@@ -581,6 +682,34 @@ pub fn create_regular_attribute(raw_attribute: Attribute) -> AttributeOrBinding 
     }
 }
 
+/// `true` when `raw` equals `decoded` once HTML input-stream newline normalization
+/// (CR/CRLF -> LF) is applied to `raw`. This proves the SWC-decoded attribute value lost
+/// nothing but newlines (a decoded character reference or a NUL -> U+FFFD replacement
+/// fails the scan), so the raw slice can be lexed directly with exact source spans.
+/// Non-allocating: ordinary values use byte comparison; only CR values need a character scan
+fn newline_normalized_eq(raw: &str, decoded: &str) -> bool {
+    if !raw.contains('\r') {
+        return raw == decoded;
+    }
+
+    let mut raw_chars = raw.chars().peekable();
+    let mut decoded_chars = decoded.chars();
+    while let Some(ch) = raw_chars.next() {
+        let ch = if ch == '\r' {
+            if raw_chars.peek() == Some(&'\n') {
+                raw_chars.next();
+            }
+            '\n'
+        } else {
+            ch
+        };
+        if decoded_chars.next() != Some(ch) {
+            return false;
+        }
+    }
+    decoded_chars.next().is_none()
+}
+
 /// `foo-bar-baz` -> `fooBarBaz`
 #[inline]
 fn to_camel_case(raw: &str, out: &mut String) {
@@ -606,7 +735,7 @@ fn to_camel_case(raw: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use fervid_core::fervid_atom;
-    use swc_core::ecma::ast::Pat;
+    use swc_core::{common::Spanned, ecma::ast::Pat};
 
     use super::*;
 
@@ -1073,6 +1202,167 @@ mod tests {
         assert!(result.index.is_none());
     }
 
+    // Named subset: all five source location cases, parsed through full SFC attributes
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vFor.spec.ts#L328-L474
+    // Adaptation: native patterns/expressions and one-based byte spans replace Vue loc
+    // SFC wrapper shifts upstream offsets by 10; inputs inside wrapper stay unchanged
+    mod v_for_source_location {
+        use super::*;
+
+        #[test]
+        fn value_and_source() {
+            check_v_for_template_locations("<span v-for=\"item in items\" />", "item", None, None);
+        }
+
+        #[test]
+        fn bracketed_value() {
+            check_v_for_template_locations(
+                "<span v-for=\"( item ) in items\" />",
+                "item",
+                None,
+                None,
+            );
+        }
+
+        #[test]
+        fn de_structured_value() {
+            check_v_for_template_locations(
+                "<span v-for=\"(  { id, key }) in items\" />",
+                "{ id, key }",
+                None,
+                None,
+            );
+        }
+
+        #[test]
+        fn bracketed_value_key_index() {
+            check_v_for_template_locations(
+                "<span v-for=\"( item, key, index ) in items\" />",
+                "item",
+                Some("key"),
+                Some("index"),
+            );
+        }
+
+        #[test]
+        fn skipped_key() {
+            check_v_for_template_locations(
+                "<span v-for=\"( item,, index ) in items\" />",
+                "item",
+                None,
+                Some("index"),
+            );
+        }
+
+        // Single quotes and a preceding attribute shift the value start
+        #[test]
+        fn single_quoted_value_after_other_attribute() {
+            check_v_for_template_locations(
+                "<span id=\"a\" v-for='( item ) in items' />",
+                "item",
+                None,
+                None,
+            );
+        }
+
+        // HTML whitespace and newlines around `=` must not shift value spans
+        #[test]
+        fn whitespace_around_equals_double_quoted() {
+            check_v_for_template_locations(
+                "<span v-for\n=\t\"item in items\"\n />",
+                "item",
+                None,
+                None,
+            );
+        }
+
+        #[test]
+        fn whitespace_around_equals_single_quoted() {
+            check_v_for_template_locations("<span v-for = 'item in items' />", "item", None, None);
+        }
+
+        // CRLF inside the value is HTML newline-normalized by the
+        // HTML parser, but the raw slice keeps the real offset; the helper locates
+        // `item`/`items` by their true source position
+        #[test]
+        fn crlf_inside_value_keeps_exact_spans() {
+            check_v_for_template_locations(
+                "<span v-for=\"item\r\n in items\" />",
+                "item",
+                None,
+                None,
+            );
+        }
+
+        // A raw `&&` is not a character reference, so the raw slice
+        // is lexed and every span after the CRLF keeps its real source offset
+        #[test]
+        fn raw_logical_and_after_crlf_keeps_exact_spans() {
+            let source = String::from(
+                "<template><span v-for=\"item\r\n in rows.filter(x => x.ok && ready)\" /></template>",
+            );
+            let result = parse_v_for_result(&source);
+            let call = result.source.as_call().expect("call source expression");
+            for (span, expected) in [
+                (result.value.span(), "item"),
+                (call.span(), "rows.filter(x => x.ok && ready)"),
+            ] {
+                let offset = source.find(expected).expect("expected source text");
+                assert_eq!(
+                    span,
+                    Span::new(
+                        BytePos(offset as u32 + 1),
+                        BytePos((offset + expected.len()) as u32 + 1)
+                    ),
+                    "{expected}"
+                );
+                assert_eq!(
+                    &source[span.lo.0 as usize - 1..span.hi.0 as usize - 1],
+                    expected
+                );
+            }
+        }
+
+        // A real character reference combined with CRLF must keep
+        // the DECODED expression (`&&` binary), so this stays on the decoded path.
+        // Limitation, like the upstream decoded-value model: inner spans of a decoded
+        // value drift by the character-reference length, so no span assertion here
+        #[test]
+        fn crlf_with_decoded_entity_keeps_logical_and_expression() {
+            let source =
+                String::from("<template><span v-for=\"item\r\n in a &amp;&amp; b\" /></template>");
+            let result = parse_v_for_result(&source);
+            let bin = result
+                .source
+                .as_bin()
+                .expect("decoded && binary expression");
+            assert!(matches!(bin.op, swc_core::ecma::ast::BinaryOp::LogicalAnd));
+            assert!(result.value.as_ident().is_some_and(|id| id.sym == "item"));
+        }
+
+        fn parse_v_for_result(source: &str) -> Box<fervid_core::ForParseResult> {
+            let mut errors = Vec::new();
+            let parsed = SfcParser::new(source, &mut errors)
+                .parse_sfc()
+                .expect("SFC should parse");
+            assert!(errors.is_empty(), "{errors:#?}");
+            let template = parsed.template.expect("SFC should contain template");
+            let [fervid_core::Node::Element(element)] = template.roots.as_slice() else {
+                panic!("Expected one element root")
+            };
+            element
+                .starting_tag
+                .directives
+                .as_ref()
+                .expect("Expected directives")
+                .v_for
+                .as_ref()
+                .expect("Expected v-for")
+                .parse_result
+                .to_owned()
+        }
+    }
+
     #[test]
     fn it_parses_custom_directive() {
         fn test_parse_into_custom(name: &str, value: &str) -> VCustomDirective {
@@ -1185,9 +1475,99 @@ mod tests {
         ));
     }
 
+    fn check_v_for_template_locations(
+        input: &str,
+        value: &str,
+        key: Option<&str>,
+        index: Option<&str>,
+    ) {
+        let source = format!("<template>{input}</template>");
+        let mut errors = Vec::new();
+        let parsed = SfcParser::new(&source, &mut errors)
+            .parse_sfc()
+            .expect("SFC should parse");
+        assert!(errors.is_empty(), "{errors:#?}");
+        let template = parsed.template.expect("SFC should contain template");
+        let [fervid_core::Node::Element(element)] = template.roots.as_slice() else {
+            panic!("Expected one span element")
+        };
+        let result = &element
+            .starting_tag
+            .directives
+            .as_ref()
+            .expect("Expected directives")
+            .v_for
+            .as_ref()
+            .expect("Expected v-for")
+            .parse_result;
+        assert!(
+            result
+                .source
+                .as_ident()
+                .is_some_and(|ident| ident.sym == "items")
+        );
+        if value == "{ id, key }" {
+            let Pat::Object(pattern) = result.value.as_ref() else {
+                panic!("Expected object pattern")
+            };
+            let [
+                swc_core::ecma::ast::ObjectPatProp::Assign(id),
+                swc_core::ecma::ast::ObjectPatProp::Assign(key),
+            ] = pattern.props.as_slice()
+            else {
+                panic!("Expected id and key properties")
+            };
+            assert_eq!(id.key.sym, "id");
+            assert_eq!(key.key.sym, "key");
+        } else {
+            assert!(
+                result
+                    .value
+                    .as_ident()
+                    .is_some_and(|ident| ident.sym == value)
+            );
+        }
+        for (alias, expected) in [
+            (result.key.as_deref(), key),
+            (result.index.as_deref(), index),
+        ] {
+            assert_eq!(alias.is_some(), expected.is_some());
+            if let (Some(alias), Some(expected)) = (alias, expected) {
+                assert!(alias.as_ident().is_some_and(|ident| ident.sym == expected));
+            }
+        }
+        let mut spans = vec![
+            (result.value.span(), value),
+            (result.source.span(), "items"),
+        ];
+        if let (Some(alias), Some(expected)) = (result.key.as_deref(), key) {
+            spans.push((alias.span(), expected));
+        }
+        if let (Some(alias), Some(expected)) = (result.index.as_deref(), index) {
+            spans.push((alias.span(), expected));
+        }
+        for (span, expected) in spans {
+            let offset = source.find(expected).expect("Expected source slice");
+            assert_eq!(
+                span,
+                Span::new(
+                    BytePos(offset as u32 + 1),
+                    BytePos((offset + expected.len()) as u32 + 1)
+                ),
+                "{input}: {expected}"
+            );
+            assert_eq!(
+                &source[span.lo.0 as usize - 1..span.hi.0 as usize - 1],
+                expected
+            );
+        }
+    }
+
     fn test_parse_into_attr(name: &str, value: &str) {
         let mut errors = Vec::new();
-        let mut parser = SfcParser::new("", &mut errors);
+        // Backing input matches the constructed `name="value"` attribute span
+        let source = format!("{name}=\"{value}\"");
+        let mut parser = SfcParser::new(&source, &mut errors);
 
         let mut attrs_or_bindings = Vec::new();
         let mut vue_directives = None;
@@ -1212,7 +1592,9 @@ mod tests {
 
     fn test_parse_into_attr_or_binding(name: &str, value: &str) -> Option<AttributeOrBinding> {
         let mut errors = Vec::new();
-        let mut parser = SfcParser::new("", &mut errors);
+        // Backing input matches the constructed `name="value"` attribute span
+        let source = format!("{name}=\"{value}\"");
+        let mut parser = SfcParser::new(&source, &mut errors);
 
         let mut attrs_or_bindings = Vec::new();
         let mut vue_directives = None;
@@ -1242,7 +1624,9 @@ mod tests {
 
     fn test_parse_into_vue_directive(name: &str, value: &str) -> Box<VueDirectives> {
         let mut errors = Vec::new();
-        let mut parser = SfcParser::new("", &mut errors);
+        // Backing input matches the constructed `name="value"` attribute span
+        let source = format!("{name}=\"{value}\"");
+        let mut parser = SfcParser::new(&source, &mut errors);
 
         let mut attrs_or_bindings = Vec::new();
         let mut vue_directives = None;

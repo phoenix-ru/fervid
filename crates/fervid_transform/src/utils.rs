@@ -18,6 +18,77 @@ pub fn convert_to_block(_ctx: &mut TransformSfcContext, vnode_call: &mut VNodeCa
     // TODO Helper is not being added here (should it?)
 }
 
+/// vuejs-core `selfName` for self-referencing components.
+/// The filename without query and extension, camelized and capitalized
+/// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/src/transform.ts#L155-L159
+pub(crate) fn infer_self_name(filename: &str) -> Option<String> {
+    // `filename.replace(/\?.*$/, '')`
+    // The query is not part of the component name
+    let path = filename.split('?').next()?;
+    let file_name = path.rsplit(['/', '\\']).next()?;
+
+    // `/([^/\\]+)\.\w+$/`.
+    // The extension must be a non-empty word sequence
+    let (base_name, extension) = file_name.rsplit_once('.')?;
+    if base_name.is_empty()
+        || extension.is_empty()
+        || !extension
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return None;
+    }
+
+    let mut self_name = String::with_capacity(base_name.len());
+    capitalize_camelize(base_name, &mut self_name);
+    Some(self_name)
+}
+
+/// vuejs-core `capitalize(camelize(x))` helper.
+///
+/// `camelize` (`/-\w/g`, ASCII `\w`) consumes each `-` followed by an ASCII word char and uppercases that char.
+/// A `-` before any other char (e.g. `--`, a trailing `-`, or non-ASCII) is preserved as-is.
+/// The first remaining char is uppercased.
+/// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/shared/src/general.ts#L112-L136
+pub(crate) fn capitalize_camelize(raw: &str, out: &mut String) {
+    let mut chars = raw.chars().peekable();
+
+    // The first emitted char also takes the `capitalize` step
+    let mut first = true;
+
+    while let Some(ch) = chars.next() {
+        // `camelize` only matches ASCII `\w` after `-`; JS regex never case-folds or
+        // treats non-ASCII letters as word chars
+        if ch == '-'
+            && let Some(next) = chars.peek().copied()
+            && (next.is_ascii_alphanumeric() || next == '_')
+        {
+            chars.next();
+            out.push(next.to_ascii_uppercase());
+            first = false;
+            continue;
+        }
+
+        if first {
+            // We try to match the JS version of `capitalize` which works differently from Rust.
+            // vuejs-core capitalizes only the first UTF-16 code unit due to
+            // `str.charAt(0).toUpperCase() + str.slice(1)`
+            // Astral characters span two units, so Vue leaves them unchanged.
+            // BMP still uppercase, including expansions such as ß -> SS.
+            if ch.len_utf8() == 4 {
+                out.push(ch);
+            } else {
+                for ch_component in ch.to_uppercase() {
+                    out.push(ch_component);
+                }
+            }
+            first = false;
+        } else {
+            out.push(ch);
+        }
+    }
+}
+
 pub fn infer_name(exported_obj: &mut ObjectLit, filename: &str) {
     // Look for a user-defined `name`
     let is_defined = exported_obj.props.iter().any(|prop| {

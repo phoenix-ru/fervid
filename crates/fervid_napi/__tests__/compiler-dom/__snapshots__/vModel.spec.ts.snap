@@ -1,0 +1,257 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`compiler: transform v-model > input w/ dynamic v-bind 1`] = `
+"import { createElementBlock as _createElementBlock, mergeProps as _mergeProps, openBlock as _openBlock, vModelDynamic as _vModelDynamic, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", _mergeProps(_ctx.obj, {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }), null, 16)), [
+            [
+                _vModelDynamic,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > input w/ dynamic v-bind 2`] = `
+"import { createElementBlock as _createElementBlock, normalizeProps as _normalizeProps, openBlock as _openBlock, vModelDynamic as _vModelDynamic, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", _normalizeProps({
+            [(_ctx.key) || ""]: _ctx.val,
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }), null, 16)), [
+            [
+                _vModelDynamic,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > input with v-bind shorthand type after v-model should use dynamic model 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelDynamic as _vModelDynamic, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            type: _ctx.type,
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 8, [
+            "type"
+        ])), [
+            [
+                _vModelDynamic,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > modifiers > .lazy 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelText as _vModelText, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 512)), [
+            [
+                _vModelText,
+                _ctx.model,
+                void 0,
+                {
+                    lazy: true
+                }
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > modifiers > .number 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelText as _vModelText, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 512)), [
+            [
+                _vModelText,
+                _ctx.model,
+                void 0,
+                {
+                    number: true
+                }
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > modifiers > .trim 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelText as _vModelText, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 512)), [
+            [
+                _vModelText,
+                _ctx.model,
+                void 0,
+                {
+                    trim: true
+                }
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > simple expression 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelText as _vModelText, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 512)), [
+            [
+                _vModelText,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > simple expression for input (checkbox) 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelCheckbox as _vModelCheckbox, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            type: "checkbox",
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 512)), [
+            [
+                _vModelCheckbox,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > simple expression for input (dynamic type) 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelDynamic as _vModelDynamic, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            type: _ctx.foo,
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 8, [
+            "type"
+        ])), [
+            [
+                _vModelDynamic,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > simple expression for input (radio) 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelRadio as _vModelRadio, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            type: "radio",
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 512)), [
+            [
+                _vModelRadio,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > simple expression for input (text) 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelText as _vModelText, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("input", {
+            type: "text",
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 512)), [
+            [
+                _vModelText,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > simple expression for select 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelSelect as _vModelSelect, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("select", {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, null, 512)), [
+            [
+                _vModelSelect,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;
+
+exports[`compiler: transform v-model > simple expression for textarea 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock, vModelText as _vModelText, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _withDirectives((_openBlock(), _createElementBlock("textarea", {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
+        }, "</template>", 512)), [
+            [
+                _vModelText,
+                _ctx.model
+            ]
+        ]);
+    }
+};
+"
+`;

@@ -1,4 +1,4 @@
-use fervid_core::ForParseResult;
+use fervid_core::{ForParseResult, is_js_space};
 use swc_core::{
     common::{Span, comments::SingleThreadedComments},
     ecma::ast::{AssignOp, AssignPat, Pat, RestPat},
@@ -250,23 +250,6 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
         return Err(ParseError::from(error));
     }
     Ok(Box::new(pattern))
-}
-
-/// ECMAScript White Space (https://tc39.es/ecma262/#sec-white-space): TAB, VT, FF, BOM, Unicode Space_Separator category
-/// ECMAScript Line Terminators (https://tc39.es/ecma262/#sec-line-terminators): LF, CR, U+2028, U+2029
-fn is_js_space(ch: char) -> bool {
-    matches!(
-        ch,
-        ' ' | '\n' | '\r' | '\t' | '\u{b}' | '\u{c}' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                // cspell:disable-next-line
-                | '\u{feff}'
-    )
 }
 
 fn is_in_token(token: &Token) -> bool {
