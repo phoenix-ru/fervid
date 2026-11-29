@@ -1,0 +1,269 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`compiler sfc: transform srcset > should not throw for malformed percent-encoding in srcset paths 1`] = `
+"import _imports_0 from "./foo%.png";
+import { createElementBlock as _createElementBlock, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock("img", {
+            srcset: _imports_0 + " 2x"
+        }));
+    }
+};
+"
+`;
+
+exports[`compiler sfc: transform srcset > should preserve svg fragments in srcset URLs 1`] = `
+"import _imports_0 from "./icons.svg";
+import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, Fragment as _Fragment, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock(_Fragment, null, [
+            _createElementVNode("img", {
+                srcset: _imports_0 + "#icon-heart"
+            }),
+            _createElementVNode("img", {
+                srcset: _imports_0 + "#icon-star" + " 2x"
+            })
+        ], 64));
+    }
+};
+"
+`;
+
+exports[`compiler sfc: transform srcset > should transform subpath import paths starting with # 1`] = `
+"import _imports_0 from "#src/assets/vue.svg";
+import _imports_1 from "#/src/assets/vue.svg";
+import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, Fragment as _Fragment, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock(_Fragment, null, [
+            _createElementVNode("img", {
+                srcset: _imports_0
+            }),
+            _createElementVNode("img", {
+                srcset: _imports_1 + " 2x"
+            })
+        ], 64));
+    }
+};
+"
+`;
+
+exports[`compiler sfc: transform srcset > srcset w/ explicit base option 1`] = `
+"import _imports_0 from "@/logo.png";
+import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, Fragment as _Fragment, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock(_Fragment, null, [
+            _createElementVNode("img", {
+                srcset: _imports_0 + ", " + _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                srcset: _imports_0 + " 1x, " + "/foo/logo.png" + " 2x"
+            })
+        ], 64));
+    }
+};
+"
+`;
+
+exports[`compiler sfc: transform srcset > transform empty srcset w/ includeAbsolute: true 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock("img", {
+            srcset: " "
+        }));
+    }
+};
+"
+`;
+
+exports[`compiler sfc: transform srcset > transform srcset 1`] = `
+"import _imports_0 from "./logo.png";
+import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, Fragment as _Fragment, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock(_Fragment, null, [
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: ""
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + ", " + _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + " 2x, " + _imports_0
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + " 2x, " + _imports_0 + " 3x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + ", " + _imports_0 + " 2x, " + _imports_0 + " 3x"
+            }),
+            _createElementVNode("img", {
+                src: "/logo.png",
+                srcset: "/logo.png, /logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: "https://example.com/logo.png",
+                srcset: "https://example.com/logo.png, https://example.com/logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: "/logo.png",
+                srcset: "/logo.png" + ", " + _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: "data:image/png;base64,i",
+                srcset: "data:image/png;base64,i 1x, data:image/png;base64,i 2x"
+            })
+        ], 64));
+    }
+};
+"
+`;
+
+exports[`compiler sfc: transform srcset > transform srcset w/ base 1`] = `
+"import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, Fragment as _Fragment, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock(_Fragment, null, [
+            _createElementVNode("img", {
+                src: "/foo/logo.png",
+                srcset: ""
+            }),
+            _createElementVNode("img", {
+                src: "/foo/logo.png",
+                srcset: "/foo/logo.png"
+            }),
+            _createElementVNode("img", {
+                src: "/foo/logo.png",
+                srcset: "/foo/logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: "/foo/logo.png",
+                srcset: "/foo/logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: "/foo/logo.png",
+                srcset: "/foo/logo.png, /foo/logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: "/foo/logo.png",
+                srcset: "/foo/logo.png 2x, /foo/logo.png"
+            }),
+            _createElementVNode("img", {
+                src: "/foo/logo.png",
+                srcset: "/foo/logo.png 2x, /foo/logo.png 3x"
+            }),
+            _createElementVNode("img", {
+                src: "/foo/logo.png",
+                srcset: "/foo/logo.png, /foo/logo.png 2x, /foo/logo.png 3x"
+            }),
+            _createElementVNode("img", {
+                src: "/logo.png",
+                srcset: "/logo.png, /logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: "https://example.com/logo.png",
+                srcset: "https://example.com/logo.png, https://example.com/logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: "/logo.png",
+                srcset: "/logo.png, /foo/logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: "data:image/png;base64,i",
+                srcset: "data:image/png;base64,i 1x, data:image/png;base64,i 2x"
+            })
+        ], 64));
+    }
+};
+"
+`;
+
+exports[`compiler sfc: transform srcset > transform srcset w/ includeAbsolute: true 1`] = `
+"import _imports_0 from "./logo.png";
+import _imports_1 from "/logo.png";
+import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, Fragment as _Fragment, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock(_Fragment, null, [
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: ""
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + ", " + _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + " 2x, " + _imports_0
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + " 2x, " + _imports_0 + " 3x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_0,
+                srcset: _imports_0 + ", " + _imports_0 + " 2x, " + _imports_0 + " 3x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_1,
+                srcset: _imports_1 + ", " + _imports_1 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: "https://example.com/logo.png",
+                srcset: "https://example.com/logo.png, https://example.com/logo.png 2x"
+            }),
+            _createElementVNode("img", {
+                src: _imports_1,
+                srcset: _imports_1 + ", " + _imports_0 + " 2x"
+            }),
+            _createElementVNode("img", {
+                src: "data:image/png;base64,i",
+                srcset: "data:image/png;base64,i 1x, data:image/png;base64,i 2x"
+            })
+        ], 64));
+    }
+};
+"
+`;
