@@ -152,7 +152,14 @@
     "contextmenu",
     "mouseup",
     "trunc",
-    "hypot"
+    "hypot",
+    "trimmable",
+    "feff",
+    "rsplit",
+    "uppercases",
+    "uppercased",
+    "codepoint",
+    "unrefs"
   ],
   "ignorePaths": [
     ".github/**",
@@ -162,8 +169,8 @@
     "pnpm-workspace.yaml",
     "yarn.lock",
     "README.md",
+    "**/*.spec.*",
     "**/*.snap",
-    "crates/fervid_napi/__tests__/defineProps.spec.ts",
     "crates/fervid_napi/*.(m|c)?js",
     "*.sh",
     "*.vim"

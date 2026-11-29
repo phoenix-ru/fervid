@@ -1,0 +1,31 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`compiler: v-html transform > should convert v-html to innerHTML 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock("div", {
+            innerHTML: _ctx.test
+        }, null, 8, [
+            "innerHTML"
+        ]));
+    }
+};
+"
+`;
+
+exports[`compiler: v-html transform > should raise error and ignore children when v-html is present 1`] = `
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock("div", {
+            innerHTML: _ctx.test
+        }, null, 8, [
+            "innerHTML"
+        ]));
+    }
+};
+"
+`;

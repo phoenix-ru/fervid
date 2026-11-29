@@ -52,6 +52,26 @@ export default {
 "
 `;
 
+exports[`compiler sfc: transform asset url > should transform subpath import paths 1`] = `
+"import _imports_0 from "#src/assets/vue.svg";
+import _imports_1 from "#/src/assets/vue.svg";
+import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, Fragment as _Fragment, openBlock as _openBlock } from "vue";
+export default {
+    __name: "anonymous",
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return (_openBlock(), _createElementBlock(_Fragment, null, [
+            _createElementVNode("img", {
+                src: _imports_0
+            }),
+            _createElementVNode("img", {
+                src: _imports_1
+            })
+        ], 64));
+    }
+};
+"
+`;
+
 exports[`compiler sfc: transform asset url > support uri fragment 1`] = `
 "import _imports_0 from "@svg/file.svg";
 import { createElementBlock as _createElementBlock, createVNode as _createVNode, Fragment as _Fragment, openBlock as _openBlock, resolveComponent as _resolveComponent } from "vue";

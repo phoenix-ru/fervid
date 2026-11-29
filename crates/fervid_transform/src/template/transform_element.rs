@@ -16,8 +16,8 @@ use phf::phf_set;
 use swc_core::{
     common::{DUMMY_SP, Span, Spanned, util::take::Take},
     ecma::ast::{
-        ArrayLit, Bool, Expr, ExprOrSpread, Ident, IdentName, KeyValueProp, Lit, MemberExpr,
-        MemberProp, Number, ObjectLit, Prop, PropOrSpread, Str, UnaryExpr, UnaryOp,
+        ArrayLit, Bool, CallExpr, Callee, Expr, ExprOrSpread, Ident, IdentName, KeyValueProp, Lit,
+        MemberExpr, MemberProp, Number, ObjectLit, Prop, PropOrSpread, Str, UnaryExpr, UnaryOp,
     },
 };
 
@@ -34,7 +34,7 @@ use crate::{
             find_prop, is_core_component, is_static_arg_of, to_camel_case, to_pascal_case,
             to_valid_asset_id,
         },
-    },
+    }, utils::capitalize_camelize,
 };
 
 pub enum RuntimeDirective {
@@ -369,10 +369,12 @@ fn resolve_component_type(
     ctx.bindings_helper.helper(VueImports::ResolveComponent);
 
     // 4. Self referencing component (inferred from filename)
-    if let Some(self_name) = &ctx.self_name {
+    if let Some(self_name) = ctx.get_self_name() {
+        // vuejs-core compares `capitalize(camelize(tag)) === selfName`
+        // `to_pascal_case` wrongly folds hyphens that `/-\w/g` preserves (e.g. `my--comp`)
         let mut pascal_name = String::with_capacity(tag.len());
-        to_pascal_case(&tag, &mut pascal_name);
-        if pascal_name.eq(self_name) {
+        capitalize_camelize(&tag, &mut pascal_name);
+        if pascal_name == self_name {
             ctx.bindings_helper.components.insert(
                 tag.into_owned(),
                 ComponentBinding::RuntimeResolved(
@@ -430,9 +432,31 @@ fn resolve_component_setup_reference(
         // For `Component` binding types, do not transform.
         // TODO I am not sure about `Imported` though,
         // the official compiler sees them as if `SetupMaybeRef` and transforms.
+        let is_props_binding = matches!(found.binding_type, BindingTypes::Props);
         if !matches!(found.binding_type, BindingTypes::Component) {
             // Use root scope, because static components are resolved using setup bindings
             ctx.bindings_helper.transform_expr(&mut resolved_to, 0);
+        }
+
+        // Vue's `resolveSetupReference` always unwraps props bindings for components,
+        // both direct (`<Foo>` -> `_unref(__props["Foo"])`) and namespaced
+        // (`<Foo.Example>` -> `_unref(__props["Foo"]).Example`).
+        if is_props_binding {
+            resolved_to = Expr::Call(CallExpr {
+                span: DUMMY_SP,
+                ctxt: Default::default(),
+                callee: Callee::Expr(Box::new(Expr::Ident(
+                    ctx.bindings_helper
+                        .helper(VueImports::Unref)
+                        .as_atom()
+                        .into_ident(),
+                ))),
+                args: vec![ExprOrSpread {
+                    spread: None,
+                    expr: Box::new(resolved_to),
+                }],
+                type_args: None,
+            });
         }
 
         // For namespaced components, add the second part (`Bar` in `<Foo.Bar>`)
@@ -1404,15 +1428,24 @@ fn void0() -> Expr {
 
 #[cfg(test)]
 mod tests {
-    use fervid_core::{AttributeOrBinding, JsChildNode, PropsExpression, VBindDirective};
+    use fervid_core::{
+        AttributeOrBinding, BindingTypes, ComponentBinding, ElementCodegenValue, ElementKind,
+        ElementNode, FervidAtom, ForParseResult, JsChildNode, Node, PropsExpression,
+        TemplateGenerationMode, VBindDirective, VForDirective, VNodeCall, VNodeCallTag,
+        VueDirectives, VueImports,
+    };
+    use swc_core::common::DUMMY_SP;
 
     use crate::{
-        TransformSfcContext,
-        template::node_transforms::TransformNodeState,
-        test_utils::{element_from_tag, js, js_child_node_to_str},
+        SetupBinding, TransformSfcContext,
+        template::{
+            core::v_for::{post_transform_for, pre_transform_for},
+            node_transforms::{BaseNodeTransform, NodeTransforms, TransformNodeState},
+        },
+        test_utils::{element_from_tag, js, js_child_node_to_str, pat, to_str},
     };
 
-    use super::build_props;
+    use super::{build_props, post_transform_element_node};
 
     #[test]
     fn it_normalizes_argumentless_v_bind_props() {
@@ -1434,5 +1467,558 @@ mod tests {
             "_normalizeProps(_guardReactiveProps(obj))",
             js_child_node_to_str(&JsChildNode::CallExpression(call))
         );
+    }
+
+    // Named subset adapted from Vue's intrinsic AST assertions:
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/transformElement.spec.ts
+    // Adaptation: explicit element IR replaces parsing; setup bindings and inline mode
+    // forward upstream metadata/options. Assert Fervid IR and native expression spelling
+    #[test]
+    fn import_and_resolve_component() {
+        // <Foo/>
+        let mut ctx = TransformSfcContext::anonymous();
+        let vnode = transform_element(component("Foo"), &mut ctx);
+        assert!(
+            ctx.bindings_helper
+                .vue_imports
+                .contains(VueImports::ResolveComponent)
+        );
+        assert!(matches!(
+            ctx.bindings_helper.components.get(&FervidAtom::from("Foo")),
+            Some(ComponentBinding::RuntimeResolved(_, false))
+        ));
+        assert_eq!(tag(&vnode), "_component_Foo");
+    }
+
+    #[test]
+    fn resolve_implicitly_self_referencing_component() {
+        // <Example/>; preserve filename option, without supplying inferred self metadata
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/Example.vue?vue&type=template".into();
+        transform_element(component("Example"), &mut ctx);
+        assert!(
+            ctx.bindings_helper
+                .vue_imports
+                .contains(VueImports::ResolveComponent)
+        );
+        // Adaptation: Vue's Example__self registration is RuntimeResolved(_, true)
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("Example")),
+            Some(ComponentBinding::RuntimeResolved(_, true))
+        ));
+    }
+
+    // Cache reuse, missing names, and explicitly supplied names
+    #[test]
+    fn self_name_reuses_cached_string() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/my-comp.vue?vue&type=template".into();
+        let name = ctx.get_self_name().expect("filename must infer a name");
+        assert_eq!(name, "MyComp");
+        let pointer = name.as_ptr();
+        assert_eq!(ctx.get_self_name().map(str::as_ptr), Some(pointer));
+        assert_eq!(ctx.self_name.as_deref().map(str::as_ptr), Some(pointer));
+    }
+
+    #[test]
+    fn self_name_remains_absent_without_valid_filename() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/invalid.".into();
+        assert_eq!(ctx.get_self_name(), None);
+        assert_eq!(ctx.get_self_name(), None);
+        assert!(ctx.self_name.is_none());
+    }
+
+    #[test]
+    fn self_name_preserves_explicitly_supplied_name() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/First.vue".into();
+        ctx.self_name = Some("Override".into());
+        assert_eq!(ctx.get_self_name(), Some("Override"));
+        assert_eq!(ctx.self_name.as_deref(), Some("Override"));
+        ctx.self_name = None;
+        assert_eq!(ctx.get_self_name(), Some("First"));
+        ctx.self_name = Some("NewOverride".into());
+        assert_eq!(ctx.get_self_name(), Some("NewOverride"));
+        ctx.self_name = None;
+        assert_eq!(ctx.get_self_name(), Some("First"));
+    }
+
+    // Kebab-case filename stems match PascalCase tags
+    #[test]
+    fn resolve_implicitly_self_referencing_component_from_kebab_filename() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/my-comp.vue?vue&type=template".into();
+        transform_element(component("MyComp"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("MyComp")),
+            Some(ComponentBinding::RuntimeResolved(_, true))
+        ));
+    }
+
+    // Vue's `camelize` (`/-\w/g`) keeps a hyphen that is not
+    // followed by an ASCII word char, so `my--comp.vue` must not self-flag `<MyComp/>`
+    #[test]
+    fn no_self_reference_with_double_hyphen_filename() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/my--comp.vue".into();
+        transform_element(component("MyComp"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("MyComp")),
+            Some(ComponentBinding::RuntimeResolved(_, false))
+        ));
+    }
+
+    // A trailing hyphen survives `camelize`, so `foo-.vue`
+    // (`Foo-`) must not self-flag `<Foo/>`
+    #[test]
+    fn no_self_reference_with_trailing_hyphen_filename() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/foo-.vue".into();
+        transform_element(component("Foo"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper.components.get(&FervidAtom::from("Foo")),
+            Some(ComponentBinding::RuntimeResolved(_, false))
+        ));
+    }
+
+    // Combined `capitalize(camelize())` boundary — `_` is an ASCII
+    // word char so the hyphen before it is consumed but only the matched char is
+    // uppercased (`my-_comp` -> `My_comp`, not `My_Comp`), while a non-ASCII char after
+    // `-` keeps the hyphen (`my-é` -> `My-é`); tag side uses the same pair
+    #[test]
+    fn self_reference_hyphen_word_char_boundary() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/my-_comp.vue".into();
+        transform_element(component("My_comp"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("My_comp")),
+            Some(ComponentBinding::RuntimeResolved(_, true))
+        ));
+        transform_element(component("My_Comp"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("My_Comp")),
+            Some(ComponentBinding::RuntimeResolved(_, false))
+        ));
+
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/my-é.vue".into();
+        transform_element(component("My-é"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("My-é")),
+            Some(ComponentBinding::RuntimeResolved(_, true))
+        ));
+        transform_element(component("Myé"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper.components.get(&FervidAtom::from("Myé")),
+            Some(ComponentBinding::RuntimeResolved(_, false))
+        ));
+    }
+
+    // JS `capitalize` uppercases only the first UTF-16 code unit,
+    // so an astral initial keeps its code point: `𐐨.vue` must NOT self-flag `<𐐀/>`
+    // (Rust whole-codepoint folding would falsely match), while an unchanged astral
+    // initial on both sides still matches
+    #[test]
+    fn self_reference_astral_initial_uses_js_capitalize() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/\u{10428}.vue".into();
+        transform_element(component("\u{10400}"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("\u{10400}")),
+            Some(ComponentBinding::RuntimeResolved(_, false))
+        ));
+
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/\u{10400}.vue".into();
+        transform_element(component("\u{10400}"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("\u{10400}")),
+            Some(ComponentBinding::RuntimeResolved(_, true))
+        ));
+    }
+
+    // Empty extension does not match Vue's `\.\w+$`, so no self name
+    #[test]
+    fn no_self_reference_with_empty_filename_extension() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/Example.".into();
+        transform_element(component("Example"), &mut ctx);
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("Example")),
+            Some(ComponentBinding::RuntimeResolved(_, false))
+        ));
+    }
+
+    // Setup bindings keep precedence over the filename self name
+    #[test]
+    fn resolve_self_reference_prefers_setup_binding() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.filename = "/foo/bar/Example.vue".into();
+        ctx.bindings_helper.setup_bindings.push(SetupBinding::new(
+            "Example".into(),
+            BindingTypes::SetupMaybeRef,
+        ));
+        let vnode = transform_element(component("Example"), &mut ctx);
+        assert!(
+            !ctx.bindings_helper
+                .vue_imports
+                .contains(VueImports::ResolveComponent)
+        );
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from("Example")),
+            Some(ComponentBinding::Resolved(_))
+        ));
+        assert_eq!(tag(&vnode), "$setup.Example");
+    }
+
+    #[test]
+    fn resolve_component_from_setup_bindings() {
+        assert_setup_component(
+            "Example",
+            "Example",
+            BindingTypes::SetupMaybeRef,
+            false,
+            "$setup.Example",
+        );
+    }
+
+    #[test]
+    fn resolve_component_from_setup_bindings_inline() {
+        assert_setup_component(
+            "Example",
+            "Example",
+            BindingTypes::SetupMaybeRef,
+            true,
+            "_unref(Example)",
+        );
+    }
+
+    #[test]
+    fn resolve_component_from_setup_bindings_inline_const() {
+        assert_setup_component(
+            "Example",
+            "Example",
+            BindingTypes::SetupConst,
+            true,
+            "Example",
+        );
+    }
+
+    #[test]
+    fn resolve_namespaced_component_from_setup_bindings() {
+        assert_setup_component(
+            "Foo.Example",
+            "Foo",
+            BindingTypes::SetupMaybeRef,
+            false,
+            "$setup.Foo.Example",
+        );
+    }
+
+    #[test]
+    fn resolve_namespaced_component_from_setup_bindings_inline() {
+        assert_setup_component(
+            "Foo.Example",
+            "Foo",
+            BindingTypes::SetupMaybeRef,
+            true,
+            "_unref(Foo).Example",
+        );
+    }
+
+    #[test]
+    fn resolve_namespaced_component_from_setup_bindings_inline_const() {
+        assert_setup_component(
+            "Foo.Example",
+            "Foo",
+            BindingTypes::SetupConst,
+            true,
+            "Foo.Example",
+        );
+    }
+
+    #[test]
+    fn resolve_namespaced_component_from_props_bindings_inline() {
+        assert_setup_component(
+            "Foo.Example",
+            "Foo",
+            BindingTypes::Props,
+            true,
+            "_unref(__props.Foo).Example",
+        );
+    }
+
+    #[test]
+    fn resolve_namespaced_component_from_props_bindings_non_inline() {
+        assert_setup_component(
+            "Foo.Example",
+            "Foo",
+            BindingTypes::Props,
+            false,
+            "_unref($props.Foo).Example",
+        );
+    }
+
+    // Derived from Vue's `resolveSetupReference` props branch,
+    // which unrefs PROPS bindings for direct tags too
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/src/transforms/transformElement.ts#L374-L379
+    #[test]
+    fn resolve_component_from_props_bindings_inline() {
+        assert_setup_component(
+            "Foo",
+            "Foo",
+            BindingTypes::Props,
+            true,
+            "_unref(__props.Foo)",
+        );
+    }
+
+    #[test]
+    fn resolve_component_from_props_bindings_non_inline() {
+        assert_setup_component(
+            "Foo",
+            "Foo",
+            BindingTypes::Props,
+            false,
+            "_unref($props.Foo)",
+        );
+    }
+
+    #[test]
+    fn script_setup_inline_mode_template_ref_binding_exists() {
+        // <input ref="input"/>
+        let mut ctx = inline_context();
+        ctx.bindings_helper
+            .setup_bindings
+            .push(SetupBinding::new("input".into(), BindingTypes::SetupRef));
+        let vnode = transform_element(static_ref("input", "input"), &mut ctx);
+        assert_eq!(props(&vnode), "{ref_key:\"input\",ref:input}");
+    }
+
+    #[test]
+    fn script_setup_inline_mode_template_ref_binding_does_not_exist() {
+        // <input ref="input"/>
+        let vnode = transform_element(static_ref("input", "input"), &mut inline_context());
+        assert_eq!(props(&vnode), "{ref:\"input\"}");
+    }
+
+    #[test]
+    fn script_setup_inline_mode_template_ref_binding_does_not_exist_but_props_with_same_name_exist()
+    {
+        // <input ref="msg"/>
+        let mut ctx = inline_context();
+        ctx.bindings_helper.setup_bindings = vec![
+            SetupBinding::new("msg".into(), BindingTypes::Props),
+            SetupBinding::new("ref".into(), BindingTypes::SetupConst),
+        ];
+        let vnode = transform_element(static_ref("input", "msg"), &mut ctx);
+        assert_eq!(props(&vnode), "{ref:\"msg\"}");
+    }
+
+    #[test]
+    fn should_process_node_when_node_has_been_replaced() {
+        // a NodeTransform that swaps out <div id="foo" /> with <span id="foo" />
+        // Adaptation: no custom-transform registration API; replace between real
+        // pre/post hooks and verify the replacement receives element codegen
+        let mut element = element_from_tag("div");
+        element.starting_tag.attributes.push(attribute("id", "foo"));
+        let mut node = Node::Element(element);
+        let mut ctx = TransformSfcContext::anonymous();
+        let mut state = BaseNodeTransform.pre_transform_node(&mut ctx, &mut node, 0);
+        let Node::Element(original) = &node else {
+            panic!("Expected original element")
+        };
+        assert!(original.codegen_node.is_none());
+        let mut replacement = original.clone();
+        replacement.starting_tag.tag_name = "span".into();
+        node = Node::Element(replacement);
+        BaseNodeTransform.post_transform_node(&mut ctx, &mut node, &mut state);
+        let Node::Element(replacement) = node else {
+            panic!("Expected replacement element")
+        };
+        let vnode = vnode(replacement);
+        assert_eq!(tag(&vnode), "\"span\"");
+        assert!(!vnode.is_block);
+        assert_eq!(props(&vnode), "{id:\"foo\"}");
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+    }
+
+    #[test]
+    fn ref_for_marker_on_static_ref() {
+        // <div v-for="i in l" ref="x"/>
+        let vnode = transform_loop_ref(attribute("ref", "x"));
+        assert_eq!(props(&vnode), "{ref_for:true,ref:\"x\"}");
+    }
+
+    #[test]
+    fn ref_for_marker_on_dynamic_ref() {
+        // <div v-for="i in l" :ref="x"/>
+        let vnode = transform_loop_ref(AttributeOrBinding::VBind(VBindDirective::new(
+            Some(FervidAtom::from("ref").into()),
+            js("x"),
+        )));
+        assert_eq!(props(&vnode), "{ref_for:true,ref:x}");
+    }
+
+    #[test]
+    fn ref_for_marker_on_v_bind() {
+        // <div v-for="i in l" v-bind="x" />
+        let vnode = transform_loop_ref(AttributeOrBinding::VBind(VBindDirective::new(
+            None,
+            js("x"),
+        )));
+        assert_eq!(props(&vnode), "_mergeProps({ref_for:true},x)");
+    }
+
+    fn component(name: &str) -> ElementNode {
+        let mut element = element_from_tag(name);
+        element.tag_type = ElementKind::Component;
+        element
+    }
+
+    fn inline_context() -> TransformSfcContext {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.bindings_helper.template_generation_mode = TemplateGenerationMode::Inline;
+        ctx
+    }
+
+    fn attribute(name: &str, value: &str) -> AttributeOrBinding {
+        AttributeOrBinding::RegularAttribute {
+            name: name.into(),
+            value: Some(value.into()),
+            span: DUMMY_SP,
+        }
+    }
+
+    fn static_ref(tag: &str, name: &str) -> ElementNode {
+        let mut element = element_from_tag(tag);
+        element.starting_tag.attributes.push(attribute("ref", name));
+        element
+    }
+
+    fn transform_element(element: ElementNode, ctx: &mut TransformSfcContext) -> VNodeCall {
+        let mut node = Node::Element(element);
+        post_transform_element_node(&mut node, ctx, &mut TransformNodeState::default());
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        let Node::Element(element) = node else {
+            panic!("Expected element")
+        };
+        vnode(element)
+    }
+
+    fn vnode(element: ElementNode) -> VNodeCall {
+        let codegen = element.codegen_node.expect("Expected element codegen");
+        let ElementCodegenValue::VNodeCall(vnode) = codegen.value else {
+            panic!("Expected VNodeCall")
+        };
+        *vnode
+    }
+
+    fn tag(vnode: &VNodeCall) -> String {
+        let VNodeCallTag::Expr(expression) = &vnode.tag else {
+            panic!("Expected expression tag")
+        };
+        to_str(expression.as_ref())
+    }
+
+    fn props(vnode: &VNodeCall) -> String {
+        js_child_node_to_str(&vnode.props.clone().expect("Expected props").into())
+    }
+
+    fn assert_setup_component(
+        tag_name: &str,
+        binding: &str,
+        binding_type: BindingTypes,
+        inline: bool,
+        expected: &str,
+    ) {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.bindings_helper.template_generation_mode = if inline {
+            TemplateGenerationMode::Inline
+        } else {
+            TemplateGenerationMode::RenderFn
+        };
+        ctx.bindings_helper
+            .setup_bindings
+            .push(SetupBinding::new(binding.into(), binding_type));
+        let vnode = transform_element(component(tag_name), &mut ctx);
+        assert!(
+            !ctx.bindings_helper
+                .vue_imports
+                .contains(VueImports::ResolveComponent)
+        );
+        assert!(matches!(
+            ctx.bindings_helper
+                .components
+                .get(&FervidAtom::from(tag_name)),
+            Some(ComponentBinding::Resolved(_))
+        ));
+        assert_eq!(tag(&vnode), expected);
+    }
+
+    fn transform_loop_ref(attribute: AttributeOrBinding) -> VNodeCall {
+        // Adaptation: explicit parsed directive IR; real v-for entry/exit hooks
+        // establish loop scope rather than injecting ref_for or scope metadata
+        let mut element = element_from_tag("div");
+        element.starting_tag.attributes.push(attribute);
+        element.starting_tag.directives = Some(Box::new(VueDirectives {
+            v_for: Some(VForDirective {
+                parse_result: Box::new(ForParseResult {
+                    source: js("l"),
+                    value: pat("i"),
+                    key: None,
+                    index: None,
+                    finalized: false,
+                    finalized_is_dynamic: false,
+                    source_const_type: Default::default(),
+                }),
+                patch_flags: Default::default(),
+                span: DUMMY_SP,
+            }),
+            ..Default::default()
+        }));
+        let mut node = Node::Element(element);
+        let mut ctx = TransformSfcContext::anonymous();
+        let mut state = TransformNodeState::default();
+        pre_transform_for(&mut ctx, &mut state, &mut node);
+        let Node::For(for_node) = &mut node else {
+            panic!("Expected v-for replacement")
+        };
+        let [child] = for_node.children.as_mut_slice() else {
+            panic!("Expected sole loop child")
+        };
+        post_transform_element_node(child, &mut ctx, &mut state);
+        post_transform_for(&mut ctx, &mut state, &mut node);
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        assert_eq!(ctx.directive_scopes.v_for, 0);
+        let Node::For(for_node) = node else {
+            panic!("Expected transformed loop")
+        };
+        let mut children = for_node.children.into_iter();
+        let Some(Node::Element(child)) = children.next() else {
+            panic!("Expected loop element")
+        };
+        vnode(child)
     }
 }

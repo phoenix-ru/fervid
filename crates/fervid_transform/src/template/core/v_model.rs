@@ -306,9 +306,11 @@ fn modifiers_value(modifiers: &[FervidAtom], span: Span) -> JsChildNode {
 mod tests {
     // Adapted from packages/compiler-core/__tests__/transforms/vModel.spec.ts in vuejs-core
     use fervid_core::{
-        BindingTypes, ConstantTypes, ElementKind, ExpressionNode, ExpressionPropNameNode,
-        JsChildNode, Property, StrOrExpr, TemplateGenerationMode, VModelDirective, fervid_atom,
+        BindingTypes, CacheMarker, ConstantTypes, ElementCodegenValue, ElementKind, ExpressionNode,
+        ExpressionPropNameNode, JsChildNode, Node, Property, PropsExpression, SfcTemplateBlock,
+        StrOrExpr, TemplateGenerationMode, VModelDirective, VNodeCall, VueImports, fervid_atom,
     };
+    use fervid_parser::SfcParser;
     use smallvec::smallvec;
     use swc_core::{common::DUMMY_SP, ecma::ast::PropName};
 
@@ -316,8 +318,12 @@ mod tests {
         SetupBinding, TemplateScope, TransformSfcContext,
         error::{TemplateErrorKind, TransformError},
         template::{
-            core::v_model::transform_v_model, directive_transforms::DirectiveTransformResult,
+            core::v_model::transform_v_model,
+            directive_transforms::{
+                BaseDirectiveTransform, DirectiveTransformResult, DirectiveTransformsProvider,
+            },
             node_transforms::TransformNodeState,
+            transform_and_record_template,
         },
         test_utils::{
             AssertType, element_from_tag, js, js_child_node_to_str, property_to_str, to_str,
@@ -520,6 +526,13 @@ mod tests {
 
         for (value, expected_value, expected_handler) in [
             ("model", "_ctx.model", "$event=>_ctx.model=$event"),
+            // https://github.com/vuejs/core/issues/2426
+            // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vModel.spec.ts#L121-L157
+            (
+                "\n model\n.\nfoo \n",
+                "_ctx.model.foo",
+                "$event=>_ctx.model.foo=$event",
+            ),
             (
                 "model[index]",
                 "_ctx.model[_ctx.index]",
@@ -743,6 +756,207 @@ mod tests {
             transform_v_model(&mut ctx, &state, &directive("item", None, &[]), &node).is_none()
         );
         assert_error(&ctx, TemplateErrorKind::VModelOnScopeVariable);
+    }
+
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vModel.spec.ts#L291-L395
+    #[test]
+    fn dynamic_argument_normalizes_props() {
+        let template = core_template(r#"<input v-model:[value]="model" />"#, false);
+        let vnode = vnode(
+            template
+                .roots
+                .first()
+                .expect("dynamic model must have a root"),
+        );
+        let Some(PropsExpression::CallExpression(call)) = &vnode.props else {
+            panic!("dynamic model props must be normalized")
+        };
+        assert_eq!(call.callee, VueImports::NormalizeProps);
+        let JsChildNode::ObjectExpression(props) = call
+            .arguments
+            .first()
+            .expect("normalizeProps must receive props")
+        else {
+            panic!("normalizeProps argument must be an object")
+        };
+        let [model, update] = props.properties.as_slice() else {
+            panic!("core model must produce two props")
+        };
+        assert_eq!(dynamic_key(model), "_ctx.value");
+        assert_eq!(dynamic_key(update), "\"onUpdate:\"+_ctx.value");
+        assert_eq!(
+            property_to_str(model, AssertType::ExpressionNode),
+            "_ctx.model"
+        );
+        assert_eq!(
+            property_to_str(update, AssertType::ExpressionNode),
+            "$event=>_ctx.model=$event"
+        );
+    }
+
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vModel.spec.ts#L397-L410
+    #[test]
+    fn cached_update_handler_dynamic_props() {
+        let template = core_template(r#"<input v-model="foo" />"#, true);
+        let vnode = vnode(
+            template
+                .roots
+                .first()
+                .expect("cached model must have a root"),
+        );
+        // should not list cached prop in dynamicProps
+        assert_dynamic_props(vnode, &["modelValue"]);
+        let [model, update] = object_props(vnode) else {
+            panic!("core model must produce value and update props")
+        };
+        assert_eq!(static_key(model), "modelValue");
+        assert_eq!(static_key(update), "onUpdate:modelValue");
+        assert!(matches!(update.value, JsChildNode::CacheExpression(_)));
+    }
+
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vModel.spec.ts#L412-L428
+    #[test]
+    fn for_scope_update_handler_dynamic_props() {
+        let template = core_template(r#"<input v-for="i in list" v-model="foo[i]" />"#, true);
+        let Node::For(for_node) = template
+            .roots
+            .first()
+            .expect("v-for model must have a root")
+        else {
+            panic!("v-for model must retain its loop carrier")
+        };
+        let vnode = vnode(
+            for_node
+                .children
+                .first()
+                .expect("loop must have its input child"),
+        );
+        assert_dynamic_props(vnode, &["modelValue", "onUpdate:modelValue"]);
+        let [_, update] = object_props(vnode) else {
+            panic!("core model must produce value and update props")
+        };
+        assert!(!matches!(update.value, JsChildNode::CacheExpression(_)));
+        assert_eq!(
+            property_to_str(update, AssertType::ExpressionNode),
+            "$event=>_ctx.foo[i]=$event"
+        );
+    }
+
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vModel.spec.ts#L430-L437
+    #[test]
+    fn once_does_not_cache_update_handler() {
+        let template = core_template(r#"<div v-once><input v-model="foo" /></div>"#, true);
+        let Node::Element(root) = template.roots.first().expect("once model must have a root")
+        else {
+            panic!("once root must be an element")
+        };
+        let codegen = root
+            .codegen_node
+            .as_ref()
+            .expect("once root must have codegen");
+        assert!(codegen.cache.contains(CacheMarker::InVOnce));
+        let vnode = vnode(
+            root.children
+                .first()
+                .expect("once root must retain its input child"),
+        );
+        let [_, update] = object_props(vnode) else {
+            panic!("core model must produce value and update props")
+        };
+        assert!(!matches!(update.value, JsChildNode::CacheExpression(_)));
+    }
+
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vModel.spec.ts#L439-L450
+    #[test]
+    fn slot_scope_update_handler_dynamic_props() {
+        let template = core_template(
+            r#"<Comp v-slot="{ foo }"><input v-model="foo.bar"/></Comp>"#,
+            false,
+        );
+        let Node::Element(component) = template.roots.first().expect("slot model must have a root")
+        else {
+            panic!("slot root must be a component element")
+        };
+        let vnode = vnode(
+            component
+                .children
+                .first()
+                .expect("slot must retain its input child"),
+        );
+        assert_dynamic_props(vnode, &["modelValue", "onUpdate:modelValue"]);
+    }
+
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vModel.spec.ts#L452-L508
+    #[test]
+    fn model_modifiers_are_excluded_from_dynamic_props() {
+        for (source, expected) in [
+            (
+                r#"<Comp v-model.trim.bar-baz="foo" />"#,
+                &["modelValue", "onUpdate:modelValue"][..],
+            ),
+            (
+                r#"<Comp v-model:foo.trim="foo" v-model:bar.number="bar" />"#,
+                &["foo", "onUpdate:foo", "bar", "onUpdate:bar"][..],
+            ),
+        ] {
+            let template = core_template(source, false);
+            let vnode = vnode(
+                template
+                    .roots
+                    .first()
+                    .expect("component model must have a root"),
+            );
+            // should NOT include modelModifiers in dynamicPropNames because it's never
+            // gonna change
+            assert_dynamic_props(vnode, expected);
+        }
+    }
+
+    fn core_template(source: &str, cache_handlers: bool) -> SfcTemplateBlock {
+        let source = format!("<template>{source}</template>");
+        let mut errors = vec![];
+        let descriptor = SfcParser::new(&source, &mut errors)
+            .parse_sfc()
+            .expect("upstream model template must parse");
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut template = descriptor.template.expect("model template must exist");
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.cache_handlers = cache_handlers;
+        ctx.directive_transforms = DirectiveTransformsProvider::Base(BaseDirectiveTransform);
+        transform_and_record_template(&mut template, &mut ctx);
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        template
+    }
+
+    fn vnode(node: &Node) -> &VNodeCall {
+        let Node::Element(node) = node else {
+            panic!("model vnode must belong to an element")
+        };
+        let codegen = node
+            .codegen_node
+            .as_ref()
+            .expect("model element must have codegen");
+        let ElementCodegenValue::VNodeCall(vnode) = &codegen.value else {
+            panic!("model element must have vnode codegen")
+        };
+        vnode
+    }
+
+    fn object_props(vnode: &VNodeCall) -> &[Property] {
+        let Some(PropsExpression::ObjectExpression(props)) = &vnode.props else {
+            panic!("static model props must be an object")
+        };
+        &props.properties
+    }
+
+    fn assert_dynamic_props(vnode: &VNodeCall, expected: &[&str]) {
+        let props: Vec<&str> = vnode
+            .patch_hints
+            .props
+            .iter()
+            .map(|prop| prop.as_ref())
+            .collect();
+        assert_eq!(props, expected);
     }
 
     fn directive(value: &str, argument: Option<StrOrExpr>, modifiers: &[&str]) -> VModelDirective {

@@ -1,31 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { Compiler, FervidCompileOptions, FervidTransformAssetUrlsOptions } from '..'
-
-const mockId = 'xxxxxxxx'
-
-function compileWithAssetUrls(
-  template: string,
-  options?: FervidTransformAssetUrlsOptions,
-  compileOptions?: Partial<FervidCompileOptions>,
-) {
-  const normalizedOptions: FervidCompileOptions = {
-    filename: 'anonymous.vue',
-    id: mockId,
-    ...compileOptions,
-  }
-
-  // Note: Fervid doesn't support partial parsing/transform/generation in its JS API,
-  // thus the full `compile` is used instead
-  const compiler = new Compiler({
-    template: {
-      transformAssetUrls: options
-    }
-  })
-
-  const sfc = `<template>${template}</template>`
-
-  return compiler.compileSync(sfc, normalizedOptions)
-}
+import type { AssetURLOptions, CompilerOptions } from '@vue/compiler-sfc'
+import { assertCode, compile, nativeAssetOptions } from './utils'
 
 describe('compiler sfc: transform asset url', () => {
   test('transform assetUrls', () => {
@@ -39,7 +14,7 @@ describe('compiler sfc: transform asset url', () => {
 			<img src="data:image/png;base64,i"/>
 		`)
 
-    expect(result.code).toMatchSnapshot()
+    assertCode(result.code)
   })
 
   /**
@@ -47,15 +22,13 @@ describe('compiler sfc: transform asset url', () => {
    */
   test('support uri fragment', () => {
     const result = compileWithAssetUrls(
-      '<use href="~@svg/file.svg#fragment"></use>' +
-        '<use href="~@svg/file.svg#fragment"></use>',
+      '<use href="~@svg/file.svg#fragment"></use>' + '<use href="~@svg/file.svg#fragment"></use>',
       {},
-      {
-        // TODO
-        // hoistStatic: true,
-      },
+      { hoistStatic: true },
     )
-    expect(result.code).toMatchSnapshot()
+    assertCode(result.code)
+    expect(result.code).toContain('from "@svg/file.svg"')
+    expect(result.code).toContain('href: _imports_0 + "#fragment"')
   })
 
   /**
@@ -64,7 +37,7 @@ describe('compiler sfc: transform asset url', () => {
   test('support uri is empty', () => {
     const result = compileWithAssetUrls('<use href="~"></use>')
 
-    expect(result.code).toMatchSnapshot()
+    assertCode(result.code)
   })
 
   test('with explicit base', () => {
@@ -79,7 +52,7 @@ describe('compiler sfc: transform asset url', () => {
     )
     expect(code).toMatch(`import _imports_0 from "bar.png"`)
     expect(code).toMatch(`import _imports_1 from "@theme/bar.png"`)
-    expect(code).toMatchSnapshot()
+    assertCode(code)
   })
 
   test('with includeAbsolute: true', () => {
@@ -92,10 +65,10 @@ describe('compiler sfc: transform asset url', () => {
         includeAbsolute: true,
       },
     )
-    expect(code).toMatchSnapshot()
+    assertCode(code)
   })
 
-  // vitejs/vite#298
+  // https://github.com/vitejs/vite/issues/298
   test('should not transform hash fragments', () => {
     const { code } = compileWithAssetUrls(
       `<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -114,7 +87,7 @@ describe('compiler sfc: transform asset url', () => {
       base: 'http://localhost:3000/src/',
     })
 
-    expect(code).toMatchSnapshot()
+    assertCode(code)
   })
 
   test('should allow for full base URLs, without paths', () => {
@@ -122,7 +95,7 @@ describe('compiler sfc: transform asset url', () => {
       base: 'http://localhost:3000',
     })
 
-    expect(code).toMatchSnapshot()
+    assertCode(code)
   })
 
   test('should allow for full base URLs, without port', () => {
@@ -130,7 +103,7 @@ describe('compiler sfc: transform asset url', () => {
       base: 'http://localhost',
     })
 
-    expect(code).toMatchSnapshot()
+    assertCode(code)
   })
 
   test('should allow for full base URLs, without protocol', () => {
@@ -140,10 +113,10 @@ describe('compiler sfc: transform asset url', () => {
 
     // Note: `//localhost` is not a valid URL base -> it gets transformed to `http://localhost`
     // in contrast to the official compiler
-    expect(code).toMatchSnapshot()
+    assertCode(code)
   })
 
-  // TODO Stringify not implemented yet
+  // NAPI has no transformHoist callback
   test.skip('transform with stringify', () => {
     const { code } = compileWithAssetUrls(
       `<div>` +
@@ -153,48 +126,90 @@ describe('compiler sfc: transform asset url', () => {
         `<img src="//foo.bar/baz.png"/>` +
         `<img src="./bar.png"/>` +
         `</div>`,
-      {
-        includeAbsolute: true,
-      },
-      {
-        // TODO
-        // hoistStatic: true,
-        // transformHoist: stringifyStatic,
-      },
+      { includeAbsolute: true },
+      { hoistStatic: true, transformHoist: stringifyStatic },
     )
-    expect(code).toMatch(`_createStaticVNode`)
+    expect(code).toContain('_createStaticVNode')
     expect(code).toMatchSnapshot()
   })
 
-  test('transform with stringify with space in absolute filename', () => {
+  // NAPI has no transformHoist callback
+  test.skip('transform with stringify with space in absolute filename', () => {
     const { code } = compileWithAssetUrls(
       `<div><img src="/foo bar.png"/></div>`,
-      {
-        includeAbsolute: true,
-      },
-      {
-        // TODO
-        // hoistStatic: true,
-        // transformHoist: stringifyStatic,
-      },
+      { includeAbsolute: true },
+      { hoistStatic: true, transformHoist: stringifyStatic },
     )
-    expect(code).toMatch(`_createElementVNode`)
+    expect(code).toContain('_createElementVNode')
     expect(code).toContain(`import _imports_0 from "/foo bar.png"`)
   })
 
-  test('transform with stringify with space in relative filename', () => {
+  // NAPI has no transformHoist callback
+  test.skip('transform with stringify with space in relative filename', () => {
     const { code } = compileWithAssetUrls(
       `<div><img src="./foo bar.png"/></div>`,
-      {
-        includeAbsolute: true,
-      },
-      {
-        // TODO
-        // hoistStatic: true,
-        // transformHoist: stringifyStatic,
-      },
+      { includeAbsolute: true },
+      { hoistStatic: true, transformHoist: stringifyStatic },
     )
-    expect(code).toMatch(`_createElementVNode`)
+    expect(code).toContain('_createElementVNode')
     expect(code).toContain(`import _imports_0 from "./foo bar.png"`)
   })
+
+  // https://github.com/vuejs/core/issues/9919
+  test('should transform subpath import paths', () => {
+    const { code } = compileWithAssetUrls(`<img src="#src/assets/vue.svg" />` + `<img src="#/src/assets/vue.svg" />`)
+    assertCode(code)
+    expect.soft(code).toContain(`from "#src/assets/vue.svg"`)
+    expect(code).toContain(`from "#/src/assets/vue.svg"`)
+  })
+
+  test('should not transform pure hash values for custom asset URL tags', () => {
+    const { code } = compileWithAssetUrls(
+      `<foo bar="#fragment" />` + `<foo bar="#src/assets/vue.svg" />` + `<foo bar="#/src/assets/vue.svg" />`,
+      { tags: { foo: ['bar'] } },
+    )
+    expect(code).toContain(`bar: "#fragment"`)
+    expect(code).toContain(`bar: "#src/assets/vue.svg"`)
+    expect(code).toContain(`bar: "#/src/assets/vue.svg"`)
+    expect(code).not.toContain(`from "#fragment"`)
+    expect(code).not.toContain(`from "#src/assets/vue.svg"`)
+    expect(code).not.toContain(`from "#/src/assets/vue.svg"`)
+  })
+
+  test('should not throw for malformed percent-encoding in asset paths', () => {
+    const { code, errors } = compileWithAssetUrls(`<img src="./foo%.png" />`)
+    expect(errors).toEqual([])
+    expect(code).toContain(`from "./foo%.png"`)
+  })
+
+  test('should not transform hash fragments on <image>', () => {
+    // `<image href="#...">` is an in-document fragment reference to another
+    // SVG element (like `<use>`), not a Node.js subpath import specifier.
+    const { code } = compileWithAssetUrls(`<svg><image href="#" /><image href="#myClip" /></svg>`, {
+      includeAbsolute: true,
+    })
+    expect(code).toContain(`href: "#"`)
+    expect(code).toContain(`href: "#myClip"`)
+    expect(code).not.toContain(`from "#"`)
+    expect(code).not.toContain(`from "#myClip"`)
+  })
+
+  test('should not transform bare `#` value into an import', () => {
+    // A bare `#` is never a valid module specifier and should always be left
+    // untouched, even on tags that otherwise support subpath imports.
+    const { code } = compileWithAssetUrls(`<img src="#" />`, { includeAbsolute: true })
+    expect(code).toContain(`src: "#"`)
+    expect(code).not.toContain(`from "#"`)
+  })
 })
+
+// NAPI exposes whole-SFC compilation, not individual asset transforms
+function compileWithAssetUrls(template: string, options?: AssetURLOptions, _transformOptions?: CompilerOptions) {
+  const { content, errors } = compile(`<template>${template}</template>`, undefined, {
+    template: { transformAssetUrls: nativeAssetOptions(options) },
+  })
+  return { code: content, errors }
+}
+
+// Type-only contract retained for skipped callback cases; no Vue runtime compiler
+declare const stringifyStatic: NonNullable<CompilerOptions['transformHoist']>

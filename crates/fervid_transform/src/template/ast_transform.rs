@@ -1179,6 +1179,48 @@ mod tests {
         assert!(!vnode_call.patch_hints.flags.contains(PatchFlags::NeedPatch));
     }
 
+    // Adapted subset: stable v-for vnode hooks and setup-const function ref
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/transformElement.spec.ts#L1057-L1087
+    #[test]
+    fn need_patch_stable_v_for_vnode_hooks() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.cache_handlers = true;
+        ctx.bindings_helper.template_generation_mode =
+            fervid_core::TemplateGenerationMode::RenderFn;
+        let template = transform_template_source(
+            r#"<div v-for="i in 3" :key="i" @vue:unmounted="foo" />"#,
+            &mut ctx,
+        );
+
+        let child = expect_for_vnode(&template.roots[0]);
+        assert!(!child.is_block);
+        assert_eq!(child.patch_hints.flags, PatchFlags::NeedPatch);
+    }
+
+    #[test]
+    fn need_patch_stable_v_for_setup_const_function_ref() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.cache_handlers = false;
+        ctx.bindings_helper.template_generation_mode =
+            fervid_core::TemplateGenerationMode::RenderFn;
+        ctx.bindings_helper
+            .setup_bindings
+            .push(crate::SetupBinding::new(
+                "setRefFn".into(),
+                fervid_core::BindingTypes::SetupConst,
+            ));
+        let template = transform_template_source(
+            r#"<div v-for="i in 3" :key="i" :ref="setRefFn" />"#,
+            &mut ctx,
+        );
+
+        let child = expect_for_vnode(&template.roots[0]);
+        assert!(!child.is_block);
+        assert_eq!(child.patch_hints.flags, PatchFlags::NeedPatch);
+    }
+
+    // Adapted subset: both before-update spellings and another tracking patch flag
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/transformElement.spec.ts#L1099-L1134
     #[test]
     fn it_preserves_before_update_blocks_in_stable_v_for() {
         for event in ["vue:before-update", "vue:beforeUpdate"] {
@@ -1205,7 +1247,24 @@ mod tests {
                 vnode_call.is_block_required,
                 "{event} should require the block"
             );
+            assert!(vnode_call.patch_hints.flags.is_empty(), "{event}");
         }
+    }
+
+    #[test]
+    fn does_not_add_need_patch_when_another_patch_flag_tracks_the_vnode() {
+        let mut ctx = TransformSfcContext::anonymous();
+        ctx.cache_handlers = true;
+        ctx.bindings_helper.template_generation_mode =
+            fervid_core::TemplateGenerationMode::RenderFn;
+        let template = transform_template_source(
+            r#"<div v-for="i in 3" :key="i" @vue:unmounted="foo">{{ i }}</div>"#,
+            &mut ctx,
+        );
+
+        let child = expect_for_vnode(&template.roots[0]);
+        assert!(!child.is_block);
+        assert_eq!(child.patch_hints.flags, PatchFlags::Text);
     }
 
     #[test]
@@ -1509,6 +1568,19 @@ mod tests {
             panic!("Expected one Element child")
         };
         element
+    }
+
+    fn transform_template_source(source: &str, ctx: &mut TransformSfcContext) -> SfcTemplateBlock {
+        let source = format!("<template>{source}</template>");
+        let mut errors = vec![];
+        let descriptor = fervid_parser::SfcParser::new(&source, &mut errors)
+            .parse_sfc()
+            .expect("upstream template must parse");
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut template = descriptor.template.expect("template must exist");
+        transform_and_record_template(&mut template, ctx);
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        template
     }
 
     fn expect_for_vnode(node: &Node) -> &fervid_core::VNodeCall {

@@ -27,6 +27,7 @@ use crate::{
 /// Context object. Grows over time
 pub struct TransformSfcContext {
     pub filename: String,
+    /// Self name, inferred lazily from the filename when absent
     pub self_name: Option<String>,
     // pub is_prod: bool, // This is a part of BindingsHelper
     /// Enable/disable the props destructure, or error when usage is encountered

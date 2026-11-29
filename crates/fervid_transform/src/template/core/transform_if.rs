@@ -821,6 +821,55 @@ mod tests {
         assert!(matches!(element.children.as_slice(), [Node::Text(text, _)] if text == "fine"));
     }
 
+    // Vue test: https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vIf.spec.ts#L180-L212
+    // Fervid adaptation: we need parsing here because vuejs-core test uses `parseWithIfTransform`
+    #[test]
+    fn comment_between_branches() {
+        let mut template = parse_template(
+            r#"
+        <div v-if="ok"/>
+        <!--foo-->
+        <p v-else-if="orNot"/>
+        <!--bar-->
+        <template v-else>fine</template>
+      "#,
+        );
+        let mut ctx = TransformSfcContext::anonymous();
+        crate::template::transform_and_record_template(&mut template, &mut ctx);
+
+        assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
+        let [Node::ConditionalSeq(seq)] = template.roots.as_slice() else {
+            panic!("branches and comments should form one conditional sequence");
+        };
+        assert_eq!(to_str(&seq.if_node.condition), "_ctx.ok");
+        assert!(matches!(
+            &seq.if_node.node,
+            Node::Element(element) if element.starting_tag.tag_name == "div" && element.children.is_empty()
+        ));
+        let [else_if] = seq.else_if_nodes.as_slice() else {
+            panic!("sequence should retain exactly one else-if branch");
+        };
+        assert_eq!(to_str(&else_if.condition), "_ctx.orNot");
+        let Node::Element(carrier) = &else_if.node else {
+            panic!("comment and p should have a template carrier");
+        };
+        assert!(matches!(carrier.tag_type, ElementKind::Template));
+        assert!(matches!(
+            carrier.children.as_slice(),
+            [Node::Comment(comment, _), Node::Element(element)]
+                if comment == "foo" && element.starting_tag.tag_name == "p"
+        ));
+        let Some(Node::Element(carrier)) = seq.else_node.as_deref() else {
+            panic!("unconditional else should retain its template carrier");
+        };
+        assert!(matches!(carrier.tag_type, ElementKind::Template));
+        assert!(matches!(
+            carrier.children.as_slice(),
+            [Node::Comment(comment, _), Node::Text(text, _)]
+                if comment == "bar" && text == "fine"
+        ));
+    }
+
     // Vue test: https://github.com/vuejs/core/blob/68f25a4a1957710de71731702bd42e05535f494b/packages/compiler-core/__tests__/transforms/vIf.spec.ts#L214-L222
     #[test]
     fn should_prefix_v_if_condition() {
@@ -868,6 +917,41 @@ mod tests {
             matches!(key.argument.as_ref(), Some(fervid_core::StrOrExpr::Str(arg)) if arg.value == "key")
         );
         assert_eq!(to_str(&key.value), "key");
+    }
+
+    // Vue test: https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vIf.spec.ts#L235-L250
+    // Native adaptation: SFC wrapper adds 10 bytes; SWC BytePos is one-based
+    // Span exposes byte bounds, not source/line/column; value ownership replaces loc identity
+    #[test]
+    fn v_if_loc_should_not_depend_on_the_last_parsed_template() {
+        let source = r#"<div v-if="ok">hello</div>"#;
+        let mut template = parse_template(source);
+        let [Node::Element(element)] = template.roots.as_slice() else {
+            panic!("parser should produce one branch element");
+        };
+        let original_span = element.span;
+        assert_eq!(original_span.lo.0, 11);
+        assert_eq!(original_span.hi.0, 37);
+        // a bundler typically parses other templates between parse and transform
+        let _ = parse_template("<template>\n<p>\na\ndifferent\nfile\n</p>\n</template>\n");
+        let mut ctx = TransformSfcContext::anonymous();
+        crate::template::transform_and_record_template(&mut template, &mut ctx);
+
+        assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
+        let [Node::ConditionalSeq(seq)] = template.roots.as_mut_slice() else {
+            panic!("v-if should form one conditional sequence");
+        };
+        assert_eq!(seq.span, original_span);
+        let start = (seq.span.lo.0 - 11) as usize;
+        let end = (seq.span.hi.0 - 11) as usize;
+        assert_eq!((start, end), (0, 26));
+        assert_eq!(&source[start..end], source);
+        // #12131: the if node must not share its loc with the branch element
+        seq.span.hi = seq.span.lo;
+        let Node::Element(element) = &seq.if_node.node else {
+            panic!("v-if branch should retain its parsed element");
+        };
+        assert_eq!(element.span, original_span);
     }
 
     // Vue test: https://github.com/vuejs/core/blob/68f25a4a1957710de71731702bd42e05535f494b/packages/compiler-core/__tests__/transforms/vIf.spec.ts#L235-L295
@@ -1621,6 +1705,16 @@ mod tests {
         assert!(codegen.is_template);
         assert_eq!(codegen.branch_key, Some(0));
         assert_eq!(for_node.children.len(), 2);
+    }
+
+    fn parse_template(source: &str) -> SfcTemplateBlock {
+        let source = format!("<template>{source}</template>");
+        let mut errors = vec![];
+        let descriptor = fervid_parser::SfcParser::new(&source, &mut errors)
+            .parse_sfc()
+            .expect("SFC wrapper should parse");
+        assert!(errors.is_empty(), "{errors:#?}");
+        descriptor.template.expect("template block should exist")
     }
 
     fn once_template_branch(mut directives: VueDirectives) -> Node {

@@ -6,7 +6,7 @@ use script::transform_and_record_scripts;
 use style::{attach_scope_id, create_style_scope, transform_style_blocks};
 use swc_core::ecma::ast::{ModuleDecl, ModuleItem};
 use template::transform_and_record_template;
-use utils::infer_name;
+use utils::{infer_name, infer_self_name};
 
 pub mod error;
 pub mod script;
@@ -116,11 +116,7 @@ impl TransformSfcContext {
 
         TransformSfcContext {
             filename: options.filename.to_string(),
-            // Explicitly not defined as a tiny performance optimization
-            // for it to be computed during `is_self_name` call.
-            // TODO: Implement `is_self_name` call
-            // const nameMatch = filename.replace(/\?.*$/, '').match(/([^/\\]+)\.\w+$/)
-            // selfName: nameMatch && capitalize(camelize(nameMatch[1])),
+            // Inferred lazily by `get_self_name`
             self_name: None,
             is_ce: options.is_ce,
             cache_handlers: true,
@@ -138,6 +134,15 @@ impl TransformSfcContext {
             has_scoped_styles,
             slotted: sfc_descriptor.slotted,
         }
+    }
+
+    /// Returns the self name, inferring it from the filename on first use
+    pub fn get_self_name(&mut self) -> Option<&str> {
+        if self.self_name.is_none() {
+            let name = infer_self_name(&self.filename)?;
+            let _ = self.self_name.insert(name);
+        }
+        self.self_name.as_deref()
     }
 
     pub fn root_scope(&mut self) -> TypeScopeContainer {
