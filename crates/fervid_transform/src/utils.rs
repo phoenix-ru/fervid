@@ -25,6 +25,8 @@ pub(crate) fn infer_self_name(filename: &str) -> Option<String> {
     // `filename.replace(/\?.*$/, '')`
     // The query is not part of the component name
     let path = filename.split('?').next()?;
+
+    // Handles paths like `/foo/bar/filename.ext`
     let file_name = path.rsplit(['/', '\\']).next()?;
 
     // `/([^/\\]+)\.\w+$/`.

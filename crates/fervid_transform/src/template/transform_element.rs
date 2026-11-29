@@ -34,7 +34,7 @@ use crate::{
             find_prop, is_core_component, is_static_arg_of, to_camel_case, to_pascal_case,
             to_valid_asset_id,
         },
-    },
+    }, utils::capitalize_camelize,
 };
 
 pub enum RuntimeDirective {
