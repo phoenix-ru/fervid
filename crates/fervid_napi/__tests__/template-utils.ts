@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import type { CompilerOptions } from '@vue/compiler-sfc'
 
-// vSlot's upstream helper additionally selects transformText explicitly
+// Vue's vSlot test helper additionally selects transformText explicitly
 export type TemplateOptions = CompilerOptions & { transformText?: boolean }
 
 // NAPI does not expose AST/IR

@@ -3,7 +3,7 @@ import { parse as babelParse } from '@babel/parser'
 import { Compiler, FervidCompileOptions, FervidJsCompilerOptions, type FervidTransformAssetUrlsOptions } from '..'
 import type { SFCParseOptions, SFCScriptCompileOptions, SFCTemplateCompileOptions } from '@vue/compiler-sfc'
 
-// Keep upstream script options intact; tests depending on unsupported controls stay skipped
+// Keep Vue's script options intact, skip tests depending on unsupported options
 export type ScriptOptions = Partial<FervidCompileOptions & SFCScriptCompileOptions>
 
 export const mockId = 'xxxxxxxx'

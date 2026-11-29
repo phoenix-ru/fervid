@@ -10,7 +10,7 @@ describe('compiler: transform v-model', () => {
     ['simple expression for input (radio)', '<input type="radio" v-model="model" />', '_vModelRadio'],
     ['simple expression for input (checkbox)', '<input type="checkbox" v-model="model" />', '_vModelCheckbox'],
     ['simple expression for input (dynamic type)', '<input :type="foo" v-model="model" />', '_vModelDynamic'],
-    // #13169
+    // https://github.com/vuejs/core/issues/13169
     [
       'input with v-bind shorthand type after v-model should use dynamic model',
       '<input v-model="model" :type/>',
@@ -77,7 +77,7 @@ describe('compiler: transform v-model', () => {
         ]),
       )
     })
-    // #3596
+    // https://github.com/vuejs/core/issues/3596
     test('should NOT error on static value binding alongside v-model', () => {
       expect(compileTemplate(`<input v-model="test" value="test" />`).errors).toHaveLength(0)
     })

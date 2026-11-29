@@ -18,7 +18,7 @@ describe('validate html nesting', () => {
     compileTemplate(`<select><hr></select>`, { onWarn: (e) => (err = e) })
     expect(err).toBeUndefined()
   })
-  // #13318
+  // https://github.com/vuejs/core/issues/13318
   // Native exposes no onWarn callback
   it.skip('should not warn when parent tag is template', () => {
     let err: CompilerError | undefined
