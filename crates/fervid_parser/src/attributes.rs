@@ -106,46 +106,6 @@ impl SfcParser<'_, '_, '_> {
         ))
     }
 
-    /// Locates the source span of an attribute value per HTML syntax: the name, optional HTML
-    /// whitespace, `=`, optional HTML whitespace, then a quoted or unquoted value.
-    /// E.g. for `v-for="item in items"` the result covers `item in items` only.
-    /// Returns `None` when the attribute text is not available in the parser input or the
-    /// value cannot be located; callers must not treat the attribute span as the value span.
-    fn get_attribute_value_span(&self, raw_attribute: &Attribute) -> Option<Span> {
-        let attr_span = raw_attribute.span;
-        // SWC spans are one-based, `self.input` indices are zero-based
-        let attr_start = (attr_span.lo.0 as usize).checked_sub(1)?;
-        let attr_end = (attr_span.hi.0 as usize).checked_sub(1)?;
-        let attr_text = self.input.get(attr_start..attr_end)?;
-
-        // Attribute names contain no `=`, so the first one separates the name from the value
-        let eq_idx = attr_text.find('=')?;
-        let after_eq = attr_text.get(eq_idx + 1..)?;
-        let is_html_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r');
-        let space_len = after_eq
-            .find(|c: char| !is_html_space(c))
-            .unwrap_or(after_eq.len());
-        let mut value_start = eq_idx + 1 + space_len;
-        let value_end = match attr_text.as_bytes().get(value_start) {
-            Some(quote @ (b'"' | b'\'')) => {
-                value_start = value_start.checked_add(1)?;
-                let closing_idx = attr_text.len().checked_sub(1)?;
-                if attr_text.as_bytes().get(closing_idx) == Some(quote) {
-                    closing_idx
-                } else {
-                    // Unterminated quoted value at EOF ends together with the attribute span
-                    attr_text.len()
-                }
-            }
-            _ => attr_text.len(),
-        };
-
-        Some(Span::new(
-            BytePos(attr_start as u32 + value_start as u32 + 1),
-            BytePos(attr_start as u32 + value_end as u32 + 1),
-        ))
-    }
-
     /// Returns `true` if it was recognized as a directive (regardless if it was successfully parsed)
     pub fn try_parse_directive(
         &mut self,
