@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Write, ops::Range, path::PathBuf, sync::LazyLock};
+use std::{borrow::Cow, fmt::Write, path::PathBuf, sync::LazyLock};
 
 use fervid_core::{
     AttributeOrBinding, ConstantTypes, ElementNode, FervidAtom, StaticStr, StrOrExpr,
@@ -363,9 +363,9 @@ struct ImageCandidate {
 }
 
 // Adapted from https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/src/template/transformSrcset.ts#L40-L184
-// Adaptation: Fervid builds the compound value as a JavaScript string concatenation
-// (`BinExpr`) instead of a compound expression AST; hoisting is left to codegen via
-// `ConstantTypes::CanStringify`, same as the asset URL transform.
+// Fervid builds the compound value as a JavaScript string concatenation
+// (`BinExpr`) instead of a compound expression AST.
+// Hoisting is left to codegen via `ConstantTypes::CanStringify`, same as the asset URL transform.
 fn transform_element_srcset(
     element: &mut ElementNode,
     options: &TransformAssetUrlsConfigOptions,
@@ -414,10 +414,9 @@ fn transform_element_srcset(
             continue;
         }
 
-        // Upstream treats an empty base as falsy, so it must not suppress import transforms
+        // vuejs-core treats an empty base as falsy, so it must not suppress import transforms
         if let Some(base) = options.base.as_deref().filter(|base| !base.is_empty()) {
-            // Decide up front whether imports stay necessary, so the plain-value
-            // assembly is not built and then thrown away when they are
+            // Do no work when imports stay unnecessary
             let need_import_transform = image_candidates.iter().any(|candidate| {
                 !candidate.url.starts_with('.') && should_process_url(&candidate.url)
             });
@@ -437,7 +436,7 @@ fn transform_element_srcset(
                     if candidate.url.starts_with('.') {
                         candidate.url = posix_join(base, &candidate.url);
                     }
-                    // Positional `set.join(', ')`, like upstream: a leading empty
+                    // Positional `set.join(', ')`, like vuejs-core: a leading empty
                     // candidate keeps its entry, e.g. ", ./a.png" -> ", /foo/a.png"
                     if index > 0 {
                         assembled.push_str(", ");
@@ -571,12 +570,15 @@ fn parse_image_candidates(value: &str) -> Option<Vec<ImageCandidate>> {
 /// Collapses runs of spaces and literal `\t`, `\n`, `\f`, `\r` escape sequences
 /// into a single space, trimming the result.
 ///
+/// The function tries as much as possible to not allocate a new String,
+/// in cases when input is already canonical or can be simply trimmed.
+///
 /// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/src/template/transformSrcset.ts#L30-L31
 fn collapse_escaped_spaces(input: &str) -> Option<Cow<'_, str>> {
     // Buffer is created once at the first separator to rewrite
     let mut normalized: Option<String> = None;
 
-    // A separator run is open; one space is emitted before the next kept character
+    // Whether we need to insert a space during normalization
     let mut pending_space = false;
 
     // Index of a single space which may still turn out to be a canonical separator,
@@ -624,14 +626,7 @@ fn collapse_escaped_spaces(input: &str) -> Option<Cow<'_, str>> {
             }
         } else if is_js_space(ch) {
             // Deliberately not `char::is_whitespace`: JS `.trim()` keeps U+0085 and
-            // U+001C..U+001F, while removing the BOM
-            // Interior ECMAScript whitespace is kept, but it is still trimmable, so a
-            // trailing run of it is dropped by the `kept_buffer_len` truncation below.
-            // Upstream `replace` emits the collapsed space at the separator position,
-            // so a pending collapsed run precedes this real whitespace char; flushing
-            // it here keeps the separator order, e.g. `a\t<real tab>b` -> `a <tab>b`.
-            // Neither the pending space nor this char counts toward `kept_buffer_len`,
-            // so a trailing `run + real whitespace` edge is still trimmed.
+            // U+001C..U+001F, while removing the BOM.
             if let Some(normalized) = normalized.as_mut() {
                 if pending_space {
                     normalized.push(' ');
@@ -685,23 +680,13 @@ fn collapse_escaped_spaces(input: &str) -> Option<Cow<'_, str>> {
     }
 }
 
-/// The single normalization buffer, seeded with the already canonical content range.
-/// `None` if the seed range is not a valid subslice, propagating the
-/// `collapse_escaped_spaces` fallible contract instead of losing the seed content.
-fn normalized_buffer(input: &str, seed_range: Range<usize>) -> Option<String> {
-    // The output is never longer than the input, so this never grows
-    let mut buffer = String::with_capacity(input.len());
-    buffer.push_str(input.get(seed_range)?);
-    Some(buffer)
-}
-
 /// Data urls contain commas after the encoding, so the split parts must be re-merged.
-/// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/src/template/transformSrcset.ts#L62-L71
 /// Adaptation: a trailing data url without a following part is kept as-is, instead of
-/// the official compiler's out-of-bounds access. A srcset without data urls (the
-/// common case) returns after a single scan and keeps its vector; only a srcset with
-/// data urls rebuilds it, which reallocates as it refills.
+/// the official compiler's out-of-bounds access.
+///
+/// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/src/template/transformSrcset.ts#L62-L71
 fn merge_data_url_candidates(candidates: &mut Vec<ImageCandidate>) {
+    // Skip when no work
     if !candidates
         .iter()
         .any(|candidate| is_data_url_str(&candidate.url))
