@@ -348,6 +348,7 @@ fn parse_named(bytes: &[u8], at: usize, context: DecodeContext) -> Option<(usize
     // Then try names without `;`, longest first
     for cut in (1..=name_len).rev() {
         if let Some(entity) = lookup_entity(bytes, at, run_start + cut) {
+            // cspell:disable-next-line
             // Leave `&amp=x` and `&ampx` as text in attributes
             let next = bytes.get(run_start + cut);
             if context == DecodeContext::Attribute

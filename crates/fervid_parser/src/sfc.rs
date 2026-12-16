@@ -45,7 +45,7 @@ impl<'s> SfcParser<'s> {
                 continue;
             }
             if self.peek() != Some(b'<') {
-                // Scan to the next `<` and report nonblank text inside root as a diagnostic
+                // Scan to the next `<` and report non-blank text inside root as a diagnostic
                 let text_start = self.pos;
                 match self
                     .bytes
