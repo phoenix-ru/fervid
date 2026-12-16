@@ -1756,12 +1756,8 @@ mod tests {
 
     fn transform_template_source(source: &str, ctx: &mut TransformSfcContext) -> SfcTemplateBlock {
         let source = format!("<template>{source}</template>");
-        let mut errors = vec![];
-        let descriptor = fervid_parser::SwcHtmlSfcParser::new(&source, &mut errors)
-            .parse_sfc()
-            .expect("upstream template must parse");
-        assert!(errors.is_empty(), "{errors:?}");
-        let mut template = descriptor.template.expect("template must exist");
+        let parsed = fervid_parser::parse_sfc(&source).expect("upstream template must parse");
+        let mut template = parsed.descriptor.template.expect("template must exist");
         transform_and_record_template(&mut template, ctx);
         assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
         template

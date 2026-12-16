@@ -1047,7 +1047,7 @@ fn child_namespace(
 
 #[cfg(test)]
 mod tests {
-    use crate::SwcHtmlSfcParser;
+    use crate::parse_sfc;
     use swc_core::ecma::ast::Expr;
 
     use super::*;
@@ -1064,14 +1064,9 @@ mod tests {
     // Adapted from https://github.com/vuejs/core/blob/5a8aa0b2ba575e098cbb63b396e9bcb751eb3a0f/packages/compiler-core/__tests__/parse.spec.ts#L557-L564
     #[test]
     fn it_marks_template_element_with_directives_as_template() {
-        let mut errors = Vec::new();
-        let mut parser = SwcHtmlSfcParser::new(
-            r#"<template><template v-if="ok"></template></template>"#,
-            &mut errors,
-        );
-
-        let parsed = parser.parse_sfc().expect("Should parse");
-        let template = parsed.template.expect("Should have template");
+        let parsed = parse_sfc(r#"<template><template v-if="ok"></template></template>"#)
+            .expect("Should parse");
+        let template = parsed.descriptor.template.expect("Should have template");
         let Node::Element(element) = template
             .content
             .as_inline()
@@ -1088,12 +1083,9 @@ mod tests {
     // Adapted from https://github.com/vuejs/core/blob/5a8aa0b2ba575e098cbb63b396e9bcb751eb3a0f/packages/compiler-core/__tests__/parse.spec.ts#L566-L573
     #[test]
     fn it_marks_template_element_without_directives_as_element() {
-        let mut errors = Vec::new();
-        let mut parser =
-            SwcHtmlSfcParser::new(r#"<template><template></template></template>"#, &mut errors);
-
-        let parsed = parser.parse_sfc().expect("Should parse");
-        let template = parsed.template.expect("Should have template");
+        let parsed =
+            parse_sfc(r#"<template><template></template></template>"#).expect("Should parse");
+        let template = parsed.descriptor.template.expect("Should have template");
         let Node::Element(element) = template
             .content
             .as_inline()
@@ -1112,13 +1104,12 @@ mod tests {
     #[test]
     fn it_marks_template_with_v_cloak_as_element() {
         // <template><template v-cloak><div /></template></template>
-        let mut errors = Vec::new();
-        let mut parser = SwcHtmlSfcParser::new(
-            "<template><template v-cloak><div /></template></template>",
-            &mut errors,
-        );
-        let parsed = parser.parse_sfc().expect("template should parse");
-        let template = parsed.template.expect("SFC should contain a template");
+        let parsed = parse_sfc("<template><template v-cloak><div /></template></template>")
+            .expect("template should parse");
+        let template = parsed
+            .descriptor
+            .template
+            .expect("SFC should contain a template");
         let [Node::Element(element)] = template
             .content
             .as_inline()
@@ -1136,19 +1127,17 @@ mod tests {
                 .as_ref()
                 .is_some_and(|d| d.v_cloak.is_some())
         );
-        assert!(errors.is_empty(), "{errors:#?}");
     }
 
     #[test]
     fn it_marks_template_with_v_pre_as_element() {
         // <template><template v-pre><div /></template></template>
-        let mut errors = Vec::new();
-        let mut parser = SwcHtmlSfcParser::new(
-            "<template><template v-pre><div /></template></template>",
-            &mut errors,
-        );
-        let parsed = parser.parse_sfc().expect("template should parse");
-        let template = parsed.template.expect("SFC should contain a template");
+        let parsed = parse_sfc("<template><template v-pre><div /></template></template>")
+            .expect("template should parse");
+        let template = parsed
+            .descriptor
+            .template
+            .expect("SFC should contain a template");
         let [Node::Element(element)] = template
             .content
             .as_inline()
@@ -1166,20 +1155,15 @@ mod tests {
                 .as_ref()
                 .is_some_and(|d| d.v_pre.is_some())
         );
-        assert!(errors.is_empty(), "{errors:#?}");
     }
 
     #[test]
     fn it_acknowledges_v_pre() {
-        let mut errors = Vec::new();
-        let mut parser = SwcHtmlSfcParser::new(
+        let parsed = parse_sfc(
             r#"
         <template><div :parse-this="false" v-pre><h1>  {{ msg }}  </h1><input v-model="msg" v-pre></div></template>"#,
-            &mut errors,
-        );
-
-        let parsed = parser.parse_sfc().expect("Should parse");
-        let template = parsed.template.expect("Should have template");
+        ).expect("Should parse");
+        let template = parsed.descriptor.template.expect("Should have template");
         let first_root = template
             .content
             .as_inline()
@@ -1237,15 +1221,12 @@ mod tests {
 
     #[test]
     fn it_resets_state_after_v_pre() {
-        let mut errors = Vec::new();
-        let mut parser = SwcHtmlSfcParser::new(
+        let parsed = parse_sfc(
             r#"
         <template><div v-pre></div><h1>{{ msg }}</h1></template>"#,
-            &mut errors,
-        );
-
-        let parsed = parser.parse_sfc().expect("Should parse");
-        let template = parsed.template.expect("Should have template");
+        )
+        .expect("Should parse");
+        let template = parsed.descriptor.template.expect("Should have template");
 
         // Check div
         let Some(Node::Element(div)) = template
@@ -1284,15 +1265,12 @@ mod tests {
 
     #[test]
     fn it_supports_shorthand_v_bind() {
-        let mut errors = Vec::new();
-        let mut parser = SwcHtmlSfcParser::new(
+        let parsed = parse_sfc(
             r#"
         <template><div :foo-bar-baz></div></template>"#,
-            &mut errors,
-        );
-
-        let parsed = parser.parse_sfc().expect("Should parse");
-        let template = parsed.template.expect("Should have template");
+        )
+        .expect("Should parse");
+        let template = parsed.descriptor.template.expect("Should have template");
 
         // Check div
         let Some(Node::Element(div)) = template

@@ -18,8 +18,6 @@ fervid_core = { path="../fervid_core", version = "0.2" }
 # fervid_css = { path="../fervid_css", version = "0.0.1" }
 fervid_parser = { path="../fervid_parser", version = "0.2" }
 fervid_transform = { path="../fervid_transform", version = "0.2" }
-nom = "8"
-swc_ecma_parser = { workspace = true }
 swc_core = { workspace = true, features = ["ecma_ast"] }
 
 [dev-dependencies]

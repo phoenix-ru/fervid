@@ -384,14 +384,92 @@ impl SfcParser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use fervid_core::{AttributeOrBinding, StrOrExpr};
+    use fervid_core::{AttributeOrBinding, StrOrExpr, VOnDirective};
     use swc_core::{
         common::Spanned,
         ecma::ast::{ArrowFunctionBody, BinaryOp},
     };
 
-    use super::super::test_utils::{at, directive_diags, element, parse};
+    use super::super::test_utils::{
+        at, directive_diags, element, parse, test_parse_into_attr_or_binding,
+    };
     use super::{DirectiveKind, ParseErrorKind};
+
+    #[test]
+    fn it_parses_v_on() {
+        assert!(matches!(
+            test_parse_into_attr_or_binding("v-on", "handle"),
+            Some(AttributeOrBinding::VOn(VOnDirective {
+                event: None,
+                handler: Some(_),
+                modifiers,
+                ..
+            })) if modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding("v-on:click", "handle"),
+            Some(AttributeOrBinding::VOn(VOnDirective {
+                event: Some(StrOrExpr::Str(s)),
+                handler: Some(_),
+                modifiers,
+                ..
+            })) if s.value == "click" && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding("@click", "handle"),
+            Some(AttributeOrBinding::VOn(VOnDirective {
+                event: Some(StrOrExpr::Str(s)),
+                handler: Some(_),
+                modifiers,
+                ..
+            })) if s.value == "click" && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding("@click.mod1.mod2", "handle"),
+            Some(AttributeOrBinding::VOn(VOnDirective {
+                event: Some(StrOrExpr::Str(s)),
+                handler: Some(_),
+                modifiers,
+                ..
+            })) if s.value == "click" && modifiers.len() == 2
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding("@[click]", "handle"),
+            Some(AttributeOrBinding::VOn(VOnDirective {
+                event: Some(StrOrExpr::Expr(expr)),
+                handler: Some(_),
+                modifiers,
+                ..
+            })) if expr.is_ident() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding("@[click.click]", "handle"),
+            Some(AttributeOrBinding::VOn(VOnDirective {
+                event: Some(StrOrExpr::Expr(expr)),
+                handler: Some(_),
+                modifiers,
+                ..
+            })) if expr.is_member() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding("@[click[click]]", "handle"),
+            Some(AttributeOrBinding::VOn(VOnDirective {
+                event: Some(StrOrExpr::Expr(expr)),
+                handler: Some(_),
+                modifiers,
+                ..
+            })) if expr.is_member() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding("@[click].mod1", "handle"),
+            Some(AttributeOrBinding::VOn(VOnDirective {
+                event: Some(StrOrExpr::Expr(expr)),
+                handler: Some(_),
+                modifiers,
+                ..
+            })) if expr.is_ident() && modifiers.len() == 1
+        ));
+    }
 
     #[test]
     fn on_forms_and_modifier_only_handlers() {

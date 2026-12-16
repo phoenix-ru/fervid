@@ -232,11 +232,109 @@ impl SfcParser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use fervid_core::StrOrExpr;
+    use fervid_core::{StrOrExpr, VSlotDirective};
+    use swc_core::ecma::ast::Pat;
 
-    use super::super::test_utils::{at, directive_diags, element, parse};
+    use super::super::test_utils::{
+        at, directive_diags, element, parse, test_parse_into_vue_directive,
+    };
     use crate::structs::DirectiveKind;
     use crate::{ParseContext, ParseErrorKind};
+
+    #[test]
+    fn it_parses_v_slot() {
+        fn test_parse_into_slot(name: &str, value: &str) -> VSlotDirective {
+            let directives = test_parse_into_vue_directive(name, value);
+            let slot = directives.v_slot.expect("Slot directive should exist");
+            assert!(slot.spans.is_some());
+            slot
+        }
+
+        fn is_ident_scope(value: &[Pat]) -> bool {
+            matches!(value, [pat] if pat.is_ident())
+        }
+
+        assert!(matches!(
+            test_parse_into_slot("v-slot", ""),
+            VSlotDirective {
+                slot_name: None,
+                value,
+                ..
+            } if value.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_slot("v-slot", "value"),
+            VSlotDirective {
+                slot_name: None,
+                value,
+                ..
+            } if is_ident_scope(&value)
+        ));
+        assert!(matches!(
+            test_parse_into_slot("v-slot:default", "value"),
+            VSlotDirective {
+                slot_name: Some(StrOrExpr::Str(name)),
+                value,
+                ..
+            } if is_ident_scope(&value) && name.value == "default"
+        ));
+        assert!(matches!(
+            test_parse_into_slot("v-slot:[slot]", "value"),
+            VSlotDirective {
+                slot_name: Some(StrOrExpr::Expr(name)),
+                value,
+                ..
+            } if is_ident_scope(&value) && name.is_ident()
+        ));
+        assert!(matches!(
+            test_parse_into_slot("v-slot:[slot.name]", "value"),
+            VSlotDirective {
+                slot_name: Some(StrOrExpr::Expr(name)),
+                value,
+                ..
+            } if is_ident_scope(&value) && name.is_member()
+        ));
+        assert!(matches!(
+            test_parse_into_slot("v-slot:[slot[name]]", "value"),
+            VSlotDirective {
+                slot_name: Some(StrOrExpr::Expr(name)),
+                value,
+                ..
+            } if is_ident_scope(&value) && name.is_member()
+        ));
+        assert!(matches!(
+            test_parse_into_slot("#default", "value"),
+            VSlotDirective {
+                slot_name: Some(StrOrExpr::Str(name)),
+                value,
+                ..
+            } if is_ident_scope(&value) && name.value == "default"
+        ));
+        assert!(matches!(
+            test_parse_into_slot("#[slot]", "value"),
+            VSlotDirective {
+                slot_name: Some(StrOrExpr::Expr(name)),
+                value,
+                ..
+            } if is_ident_scope(&value) && name.is_ident()
+        ));
+        assert!(matches!(
+            test_parse_into_slot("#[slot.name]", "value"),
+            VSlotDirective {
+                slot_name: Some(StrOrExpr::Expr(name)),
+                value,
+                ..
+            } if is_ident_scope(&value) && name.is_member()
+        ));
+        assert!(matches!(
+            test_parse_into_slot("#[slot[name]]", "value"),
+            VSlotDirective {
+                slot_name: Some(StrOrExpr::Expr(name)),
+                value,
+                ..
+            } if is_ident_scope(&value) && name.is_member()
+        ));
+    }
 
     #[test]
     fn slot_carries_located_syntax() {

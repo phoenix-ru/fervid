@@ -5,25 +5,18 @@
 //! returns diagnostics and any parts it could recover.
 
 mod attributes;
-mod custom_block;
 mod decode;
 mod error;
 mod expression;
 mod interpolation;
 mod remap;
 mod scanner;
-mod script;
 mod sfc;
 mod structs;
-mod style;
-mod swc;
-mod swc_sfc;
-mod swc_template;
 mod template;
 mod utils;
 
 pub use error::{ParseContext, ParseError, ParseErrorKind};
-pub use swc::{SfcParserOptions, SwcHtmlSfcParser};
 
 use fervid_core::SfcDescriptor;
 use swc_core::common::DUMMY_SP;

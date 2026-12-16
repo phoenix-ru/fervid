@@ -310,7 +310,6 @@ mod tests {
         ExpressionPropNameNode, JsChildNode, Node, Property, PropsExpression, SfcTemplateBlock,
         StrOrExpr, TemplateGenerationMode, VModelDirective, VNodeCall, VueImports, fervid_atom,
     };
-    use fervid_parser::SwcHtmlSfcParser;
     use smallvec::smallvec;
     use swc_core::{common::DUMMY_SP, ecma::ast::PropName};
 
@@ -932,12 +931,11 @@ mod tests {
 
     fn core_template(source: &str, cache_handlers: bool) -> SfcTemplateBlock {
         let source = format!("<template>{source}</template>");
-        let mut errors = vec![];
-        let descriptor = SwcHtmlSfcParser::new(&source, &mut errors)
-            .parse_sfc()
-            .expect("upstream model template must parse");
-        assert!(errors.is_empty(), "{errors:?}");
-        let mut template = descriptor.template.expect("model template must exist");
+        let parsed = fervid_parser::parse_sfc(&source).expect("upstream model template must parse");
+        let mut template = parsed
+            .descriptor
+            .template
+            .expect("model template must exist");
         let mut ctx = TransformSfcContext::anonymous();
         ctx.cache_handlers = cache_handlers;
         ctx.directive_transforms = DirectiveTransformsProvider::Base(BaseDirectiveTransform);

@@ -50,3 +50,25 @@ pub fn condense_whitespace_gaps(children: &mut Vec<Node>) {
 
     children.retain(|node| !matches!(node, Node::Text(text, _) if text.is_empty()));
 }
+
+/// `foo-bar-baz` -> `fooBarBaz`
+#[inline]
+pub(crate) fn to_camel_case(raw: &str, out: &mut String) {
+    for (idx, word) in raw.split('-').enumerate() {
+        if idx == 0 {
+            out.push_str(word);
+            continue;
+        }
+
+        let first_char = word.chars().next();
+        if let Some(ch) = first_char {
+            // Uppercase the first char and append to buf
+            for ch_component in ch.to_uppercase() {
+                out.push(ch_component);
+            }
+
+            // Push the rest of the word
+            out.push_str(&word[ch.len_utf8()..]);
+        }
+    }
+}

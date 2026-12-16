@@ -79,7 +79,7 @@ For finer-grained compilation you can use other crates directly.
 The core structures and functionality shared across crates.
 
 ### `fervid_parser` ![alpha](https://badgen.net/badge/Status/Alpha%20-%20almost%20stable/cyan)
-Parser for Vue SFC based on [swc_html_parser](https://rustdoc.swc.rs/swc_html_parser/).
+Parser for Vue single-file components (SFCs), optimized for correctness and performance. Relies on [SWC](https://github.com/swc-project/swc) for TS and JS parsing.
 
 ### `fervid_transform` ![alpha](https://badgen.net/badge/Status/Alpha%20-%20feedback%20welcome/cyan)
 This crate is responsible for AST transformation.

@@ -1368,16 +1368,10 @@ mod tests {
     /// Parse a template with the native parser and split its `srcset` attribute into
     /// candidates, to pin the actual attribute value representation.
     fn srcset_candidates_from_template(source: &str) -> Vec<ImageCandidate> {
-        let mut parse_errors = vec![];
-        let sfc = fervid_parser::SwcHtmlSfcParser::new(
-            &format!("<template>{source}</template>"),
-            &mut parse_errors,
-        )
-        .parse_sfc()
-        .expect("template must parse");
-        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let parsed = fervid_parser::parse_sfc(&format!("<template>{source}</template>"))
+            .expect("template must parse");
 
-        let template = sfc.template.expect("template must exist");
+        let template = parsed.descriptor.template.expect("template must exist");
         let element = template
             .content
             .as_inline()

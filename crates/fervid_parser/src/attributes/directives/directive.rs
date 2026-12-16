@@ -9,13 +9,13 @@ use swc_core::common::{BytePos, Span};
 use swc_core::ecma::ast::{Expr, Ident};
 use swc_core::ecma::visit::VisitMutWith;
 
-use super::legacy::to_camel_case;
 use super::v_for::parse_v_for;
 use crate::decode::{DecodeContext, decode_run};
 use crate::expression::{BoundedFailure, BoundedParse, js_trim};
 use crate::remap::{RemapSpans, remap_error_span};
 use crate::structs::{DirectiveKind, ParseResult};
 use crate::structs::{LocatedAttribute, SfcParser};
+use crate::utils::to_camel_case;
 use crate::{ParseContext, ParseError, ParseErrorKind};
 
 pub(crate) struct ParsedDirectiveName {
@@ -882,9 +882,15 @@ fn split_modifiers(
 #[cfg(test)]
 mod tests {
     use fervid_core::{AttributeOrBinding, StrOrExpr, VBindDirective};
-    use swc_core::{common::Spanned, ecma::ast::BinaryOp};
+    use swc_core::{
+        common::{BytePos, Span, Spanned},
+        ecma::ast::BinaryOp,
+    };
 
-    use super::super::test_utils::{at, directive_diags, element, parse};
+    use super::super::test_utils::{
+        at, directive_diags, element, parse, parse_binding_attribute,
+        test_parse_into_attr_or_binding,
+    };
     use super::parse_directive_name;
     use crate::ParseErrorKind;
     use crate::structs::DirectiveKind;
@@ -897,6 +903,235 @@ mod tests {
             panic!("{:?}", element(outcome).starting_tag.attributes);
         };
         bind
+    }
+
+    #[test]
+    fn it_parses_regular_attr() {
+        test_parse_into_attr("disabled", "true");
+        test_parse_into_attr("foo.bar", "true");
+        test_parse_into_attr("foo:bar", "true");
+        test_parse_into_attr("foo@bar", "true");
+        test_parse_into_attr("foo#bar", "true");
+        test_parse_into_attr("v.", "true");
+    }
+
+    #[test]
+    fn it_parses_v_bind() {
+        assert!(matches!(
+            test_parse_into_attr_or_binding("v-bind", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: None,
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding("v-bind:arg-name", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.value == "arg-name"
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":arg-name", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.value == "arg-name"
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":arg.mod1", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.value == "arg"
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":arg.camel", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: true,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.value == "arg"
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":arg.prop", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: true,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.value == "arg"
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":arg.attr", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: true,
+                ..
+            })) if value.is_ident() && arg.value == "arg"
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":arg.camel.attr.prop.mod", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: true,
+                is_prop: true,
+                is_attr: true,
+                ..
+            })) if value.is_ident() && arg.value == "arg"
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(".foo", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: true,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.value == "foo"
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":[arg]", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Expr(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.is_ident()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":[arg.name]", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Expr(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.is_member()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":[arg[name]]", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Expr(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.is_member()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":[arg].mod", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Expr(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.is_ident()
+        ));
+        assert!(matches!(
+            test_parse_into_attr_or_binding(":arg[name]", "value"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if value.is_ident() && arg.value == "arg[name]"
+        ));
+    }
+
+    #[test]
+    fn it_supports_shorthand_v_bind() {
+        fn test_parse_into_bind(name: &str) -> Option<AttributeOrBinding> {
+            parse_binding_attribute(name)
+        }
+
+        assert!(matches!(
+            test_parse_into_bind(":msg"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if arg.value == "msg" && value.as_ident().is_some_and(|v| v.sym == "msg")
+        ));
+        assert!(matches!(
+            test_parse_into_bind(":foo-bar"),
+            Some(AttributeOrBinding::VBind(VBindDirective {
+                argument: Some(StrOrExpr::Str(arg)),
+                value,
+                is_camel: false,
+                is_prop: false,
+                is_attr: false,
+                ..
+            })) if arg.value == "foo-bar" && value.as_ident().is_some_and(|v| v.sym == "fooBar")
+        ));
+    }
+
+    #[test]
+    fn it_tracks_static_argument_span() {
+        const SOURCE: &str = r#"v-bind:argument="value""#;
+
+        let Some(AttributeOrBinding::VBind(VBindDirective {
+            argument: Some(StrOrExpr::Str(argument)),
+            ..
+        })) = parse_binding_attribute(SOURCE)
+        else {
+            panic!("Expected v-bind with a static argument")
+        };
+
+        assert_eq!(
+            argument.span,
+            Span {
+                lo: BytePos(8),
+                hi: BytePos(16),
+            }
+        );
+        assert_eq!(at(SOURCE, argument.span), "argument");
+    }
+
+    fn test_parse_into_attr(name: &str, value: &str) {
+        let source = format!(r#"{name}="{value}""#);
+        assert!(matches!(
+            parse_binding_attribute(&source),
+            Some(AttributeOrBinding::RegularAttribute { name: actual, value: Some(actual_value), span })
+                if actual == name && actual_value == value && at(&source, span) == source
+        ));
     }
 
     #[test]

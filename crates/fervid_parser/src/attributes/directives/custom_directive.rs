@@ -69,9 +69,128 @@ impl SfcParser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use fervid_core::StrOrExpr;
+    use fervid_core::{StrOrExpr, VCustomDirective};
 
-    use super::super::test_utils::{at, element, parse};
+    use super::super::test_utils::{at, element, parse, test_parse_into_vue_directive};
+
+    #[test]
+    fn it_parses_custom_directive() {
+        fn test_parse_into_custom(name: &str, value: &str) -> VCustomDirective {
+            let mut directives = test_parse_into_vue_directive(name, value);
+            let directive = directives
+                .custom
+                .pop()
+                .expect("Custom directive should exist");
+            assert!(directives.custom.is_empty());
+            let source = format!(r#"{name}="{value}""#);
+            assert_eq!(at(&source, directive.span), source);
+            assert!(directive.spans.is_some());
+            directive
+        }
+
+        assert!(matches!(
+            test_parse_into_custom("v-custom-dir", "value"),
+            VCustomDirective {
+                name,
+                argument: None,
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom-dir" && v.is_ident() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom:arg-name", "value"),
+            VCustomDirective {
+                name,
+                argument: Some(StrOrExpr::Str(arg)),
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && arg.value == "arg-name" && v.is_ident() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom:[arg-name]", "value"),
+            VCustomDirective {
+                name,
+                argument: Some(StrOrExpr::Expr(arg)),
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && arg.is_bin() && v.is_ident() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom:[arg.name]", "value"),
+            VCustomDirective {
+                name,
+                argument: Some(StrOrExpr::Expr(arg)),
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && arg.is_member() && v.is_ident() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom:[arg[name]]", "value"),
+            VCustomDirective {
+                name,
+                argument: Some(StrOrExpr::Expr(arg)),
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && arg.is_member() && v.is_ident() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom:arg[name]", "value"),
+            VCustomDirective {
+                name,
+                argument: Some(StrOrExpr::Str(arg)),
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && arg.value == "arg[name]" && v.is_ident() && modifiers.is_empty()
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom.mod1.mod2", "value"),
+            VCustomDirective {
+                name,
+                argument: None,
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && v.is_ident()
+                && modifiers.iter().map(|name| name.as_str()).eq(["mod1", "mod2"])
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom.[mod1.mod2]", "value"),
+            VCustomDirective {
+                name,
+                argument: None,
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && v.is_ident()
+                && modifiers.iter().map(|name| name.as_str()).eq(["[mod1", "mod2]"])
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom:arg.mod1", "value"),
+            VCustomDirective {
+                name,
+                argument: Some(StrOrExpr::Str(arg)),
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && arg.value == "arg" && v.is_ident() && modifiers.len() == 1
+        ));
+        assert!(matches!(
+            test_parse_into_custom("v-custom:[arg].mod1", "value"),
+            VCustomDirective {
+                name,
+                argument: Some(StrOrExpr::Expr(arg)),
+                modifiers,
+                value: Some(v),
+                ..
+            } if name == "custom" && arg.is_ident() && v.is_ident() && modifiers.len() == 1
+        ));
+    }
 
     #[test]
     fn custom_directives_accept_blank_values_without_diagnostics() {

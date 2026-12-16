@@ -1,20 +1,9 @@
 use fervid_core::{AttributeOrBinding, FervidAtom};
-use swc_html_ast::Attribute;
 
 use crate::ParseErrorKind;
 use crate::structs::{LocatedAttribute, ParseResult, SfcParser};
 
 mod directives;
-
-/// Creates `AttributeOrBinding::RegularAttribute`
-#[inline]
-pub fn create_regular_attribute(raw_attribute: Attribute) -> AttributeOrBinding {
-    AttributeOrBinding::RegularAttribute {
-        name: raw_attribute.name,
-        value: raw_attribute.value,
-        span: raw_attribute.span,
-    }
-}
 
 impl SfcParser<'_> {
     /// Parses a regular HTML attribute as-is, without interpreting it.

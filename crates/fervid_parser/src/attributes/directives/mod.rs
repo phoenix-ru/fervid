@@ -1,6 +1,5 @@
 mod custom_directive;
 mod directive;
-mod legacy;
 mod simple_directives;
 mod v_for;
 mod v_model;
@@ -9,10 +8,10 @@ mod v_slot;
 
 #[cfg(test)]
 mod test_utils {
-    use fervid_core::{ElementNode, Node};
+    use fervid_core::{AttributeOrBinding, ElementNode, Node, VueDirectives};
     use swc_core::common::Span;
 
-    use crate::structs::{DirectiveKind, SfcParseOptions};
+    use crate::structs::{DirectiveKind, SfcParseOptions, SfcParser};
     use crate::tests::{ParseInspection, parse_sfc_recoverable};
     use crate::{ParseContext, ParseErrorKind};
 
@@ -22,6 +21,43 @@ mod test_utils {
         let outcome = parse_sfc_recoverable(source, &SfcParseOptions::default());
         assert!(outcome.hard_error.is_none(), "{:?}", outcome.hard_error);
         outcome
+    }
+
+    // Scan one attribute, then parse it through the same path as a template start tag
+    pub(super) fn parse_attribute(
+        attribute: &str,
+    ) -> (Vec<AttributeOrBinding>, Option<Box<VueDirectives>>) {
+        let source = format!("{attribute}>");
+        let options = SfcParseOptions::default();
+        let mut parser = SfcParser::new(&source, options.source_base, &options);
+        let (located, _) = parser.parse_attributes().expect("attribute should scan");
+        assert_eq!(located.len(), 1, "{attribute}");
+
+        let parsed = parser
+            .parse_attrs_and_directives(&located)
+            .expect("attribute should parse");
+        assert!(parser.errors.is_empty(), "{:?}", parser.errors);
+        parsed
+    }
+
+    pub(super) fn test_parse_into_attr_or_binding(
+        name: &str,
+        value: &str,
+    ) -> Option<AttributeOrBinding> {
+        parse_binding_attribute(&format!(r#"{name}="{value}""#))
+    }
+
+    pub(super) fn parse_binding_attribute(attribute: &str) -> Option<AttributeOrBinding> {
+        let (mut bindings, directives) = parse_attribute(attribute);
+        assert!(bindings.len() <= 1, "{attribute}");
+        assert!(directives.is_none(), "{attribute}");
+        bindings.pop()
+    }
+
+    pub(super) fn test_parse_into_vue_directive(name: &str, value: &str) -> Box<VueDirectives> {
+        let (bindings, directives) = parse_attribute(&format!(r#"{name}="{value}""#));
+        assert!(bindings.is_empty(), "{name}");
+        directives.expect("directives should exist")
     }
 
     pub(super) fn element(outcome: &ParseInspection) -> &ElementNode {

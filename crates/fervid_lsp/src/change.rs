@@ -5,10 +5,10 @@ use crate::{
     structs::{Backend, DocumentAnalysis, TextDocumentItem},
 };
 use fervid_core::{SfcDescriptor, compute_scope_id};
-use fervid_parser::{ParseError, SwcHtmlSfcParser};
+use fervid_parser::{ParseError, parse_sfc};
 use fervid_transform::{TransformSfcOptions, transform_sfc};
 use ropey::Rope;
-use swc_core::common::Spanned;
+use swc_core::common::{Span, Spanned};
 use tokio::task;
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
@@ -25,13 +25,9 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
     let diagnostics = sfc_parsing_errors
         .into_iter()
         .filter_map(|parse_error| {
-            let message = parse_error.kind.to_string();
-            let span = parse_error.span;
-            let start_position = offset_to_position(span.lo.0 as usize, &rope)?;
-            let end_position = offset_to_position(span.hi.0 as usize, &rope)?;
             Some(Diagnostic::new_simple(
-                Range::new(start_position, end_position),
-                message,
+                span_to_range(parse_error.span, &rope)?,
+                parse_error.kind.to_string(),
             ))
         })
         .collect::<Vec<_>>();
@@ -92,13 +88,9 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
             let diagnostics = transform_errors
                 .into_iter()
                 .filter_map(|transform_error| {
-                    let message = transform_error.to_string();
-                    let span = transform_error.span();
-                    let start_position = offset_to_position(span.lo.0 as usize, &rope)?;
-                    let end_position = offset_to_position(span.hi.0 as usize, &rope)?;
                     Some(Diagnostic::new_simple(
-                        Range::new(start_position, end_position),
-                        message,
+                        span_to_range(transform_error.span(), &rope)?,
+                        transform_error.to_string(),
                     ))
                 })
                 .collect::<Vec<_>>();
@@ -122,16 +114,62 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
 }
 
 fn parse(input: &str) -> (Option<SfcDescriptor>, Vec<ParseError>) {
-    let mut sfc_parsing_errors = Vec::new();
-
-    let mut parser = SwcHtmlSfcParser::new(input, &mut sfc_parsing_errors);
-    let sfc = match parser.parse_sfc() {
-        Ok(sfc) => Some(sfc),
-        Err(e) => {
-            sfc_parsing_errors.push(e);
-            None
+    match parse_sfc(input) {
+        Ok(parsed) => (Some(parsed.descriptor), Vec::new()),
+        Err(mut failure) => {
+            failure.diagnostics.extend(failure.stopped_by);
+            (None, failure.diagnostics)
         }
-    };
+    }
+}
 
-    (sfc, sfc_parsing_errors)
+fn span_to_range(span: Span, rope: &Rope) -> Option<Range> {
+    if span.is_dummy() {
+        return Some(Range::default());
+    }
+
+    // `parse_sfc` uses one-based SWC byte positions
+    Some(Range::new(
+        offset_to_position(span.lo.0.checked_sub(1)? as usize, rope)?,
+        offset_to_position(span.hi.0.checked_sub(1)? as usize, rope)?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use fervid_parser::ParseErrorKind;
+    use tower_lsp::lsp_types::Position;
+
+    use super::*;
+
+    #[test]
+    fn recoverable_error_uses_utf16_columns_and_blocks_transform() {
+        let source = "<template>\n  😀<div v-html/>\n</template>";
+        let (descriptor, errors) = parse(source);
+        assert!(descriptor.is_none());
+        let [error] = errors.as_slice() else {
+            panic!("expected one parser diagnostic, got {errors:?}");
+        };
+        assert_eq!(error.kind, ParseErrorKind::DirectiveMissingValue);
+        assert_eq!(
+            span_to_range(error.span, &Rope::from_str(source)),
+            Some(Range::new(Position::new(1, 9), Position::new(1, 15)))
+        );
+    }
+
+    #[test]
+    fn stopping_error_keeps_earlier_diagnostics() {
+        let (descriptor, errors) = parse("<template/><template/><style lang=\"unfinished");
+        assert!(descriptor.is_none());
+        assert_eq!(
+            errors
+                .into_iter()
+                .map(|error| error.kind)
+                .collect::<Vec<_>>(),
+            [
+                ParseErrorKind::DuplicateTemplate,
+                ParseErrorKind::UnexpectedEof
+            ]
+        );
+    }
 }

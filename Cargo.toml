@@ -13,8 +13,6 @@ swc_core = { version = "85", features = ["ecma_ast"] }
 swc_ecma_codegen = "34"
 swc_ecma_parser = "48"
 swc_ecma_lexer = "47"
-swc_html_ast = "28"
-swc_html_parser = "28"
 
 [profile.release]
 # Configurations explicitly listed here for clarity.

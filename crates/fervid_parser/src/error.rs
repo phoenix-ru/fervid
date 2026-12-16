@@ -68,12 +68,8 @@ pub enum ParseErrorKind {
     DuplicateSlotParameter,
     /// Error while parsing EcmaScript/TypeScript
     EcmaSyntaxError(Box<swc_ecma_parser::error::SyntaxError>),
-    /// Unrecoverable error while parsing HTML
-    InvalidHtml(Box<swc_html_parser::error::ErrorKind>),
     /// Both `<template>` and `<script>` are missing
     MissingTemplateOrScript,
-    /// `<script>`/`<style>` content was not Text
-    UnexpectedNonRawTextContent,
     /// Language not supported
     UnsupportedLang,
     /// EOF while a tag, attribute value or block was still open

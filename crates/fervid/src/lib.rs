@@ -52,8 +52,6 @@
 //! ```
 
 pub mod errors;
-#[deprecated]
-pub mod parser_old;
 
 use errors::CompileError;
 use fervid_codegen::CodegenContext;

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use fervid_parser::{SfcParseOptions, parse_sfc_with_options};
 use swc_core::{
     common::{
         FilePathMapping, GLOBALS, Globals, Mark, SourceMap, SyntaxContext, errors::HANDLER,
@@ -15,15 +16,22 @@ use swc_ecma_transforms_base::resolver;
 use swc_error_reporters::handler::{HandlerOpts, try_with_handler};
 
 pub fn lint(input: &str) {
-    let mut parse_errors = Vec::new();
-    let mut sfc_parser = fervid_parser::SwcHtmlSfcParser::new(input, &mut parse_errors);
+    let cm = Lrc::new(SourceMap::new(FilePathMapping::empty()));
+    let file = cm.new_source_file(
+        Lrc::new(swc_core::common::FileName::Real(PathBuf::from("input.vue"))),
+        input.to_owned(),
+    );
+    let options = SfcParseOptions {
+        source_base: file.start_pos.0,
+        ..Default::default()
+    };
 
-    let Ok(sfc_descriptor) = sfc_parser.parse_sfc() else {
+    let Ok(parsed) = parse_sfc_with_options(input, &options) else {
         println!("No descriptor");
         return;
     };
 
-    let Some(script_setup) = sfc_descriptor.script_setup else {
+    let Some(script_setup) = parsed.descriptor.script_setup else {
         println!("No setup");
         return;
     };
@@ -31,11 +39,6 @@ pub fn lint(input: &str) {
         return;
     };
 
-    let cm = Lrc::new(SourceMap::new(FilePathMapping::empty()));
-    cm.new_source_file(
-        Lrc::new(swc_core::common::FileName::Real(PathBuf::from("input.vue"))),
-        input.to_owned(),
-    );
     let handler_opts = HandlerOpts::default();
     let result = GLOBALS.set(&Globals::new(), || {
         try_with_handler(cm.clone(), handler_opts, |handler| {
