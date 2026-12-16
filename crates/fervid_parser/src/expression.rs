@@ -19,6 +19,9 @@ use swc_ecma_lexer::{
     common::parser::{Parser as ParserTrait, buffer::Buffer},
     token::Token,
 };
+use swc_ecma_parser::{
+    Parser as FastParser, lexer::Lexer as FastLexer, unstable::Token as FastToken,
+};
 
 use crate::{
     ParseError, ParseErrorKind,
@@ -112,14 +115,34 @@ impl SfcParser<'_> {
             (BytePos(0), BytePos(decoded.as_str().len() as u32))
         };
 
-        let comments = SingleThreadedComments::default();
-        let mut parsed = parse_expr_bounded_inner(
+        // Try parsing with the fast SWC parser first,
+        // fall back to legacy SWC parser if it doesn't succeed.
+        // We have to do it because the fast parser made some APIs private.
+        let mut comments = SingleThreadedComments::default();
+        let mut parsed = match parse_expr_fast(
             decoded.as_str(),
             lo,
             hi,
             self.options.expression_syntax,
             &comments,
-        );
+        ) {
+            Some(expr) => Ok(ParsedExpression {
+                expr,
+                tail: None,
+                errors: Vec::new(),
+            }),
+            None => {
+                // Discard comments captured by the fast attempt
+                comments = SingleThreadedComments::default();
+                parse_expr_bounded_inner(
+                    decoded.as_str(),
+                    lo,
+                    hi,
+                    self.options.expression_syntax,
+                    &comments,
+                )
+            }
+        };
 
         // Remap comments positions when needed
         let comments = if decoded_path {
@@ -182,6 +205,38 @@ struct ParsedExpression {
     errors: Vec<ParseError>,
 }
 
+/// Parses the whole input with SWC's current parser, which is much faster
+/// than the legacy parser from `swc_ecma_lexer`.
+///
+/// If the parse succeeds without errors and the whole input was consumed, returns it.
+/// Otherwise returns `None`.
+///
+/// There are some occasions where the fast parser can not parse the expression
+/// as we'd like (e.g. `'foo' in bar` - it only consumes 'foo', but we can't switch the mode
+/// like with the older SWC parser to consume it fully, we fall back to legacy parser).
+///
+/// TODO: Open a PR into SWC to open up the APIs and retire the legacy path.
+pub(crate) fn parse_expr_fast(
+    content: &str,
+    lo: BytePos,
+    hi: BytePos,
+    syntax: Syntax,
+    comments: &SingleThreadedComments,
+) -> Option<Box<Expr>> {
+    let lexer = FastLexer::new(
+        syntax,
+        EsVersion::latest(),
+        StringInput::new(content, lo, hi),
+        Some(comments),
+    );
+    let mut parser = FastParser::new_from(lexer);
+    let expr = parser.parse_expr().ok()?;
+    if parser.input().cur() != FastToken::Eof || !parser.take_errors().is_empty() {
+        return None;
+    }
+    Some(expr)
+}
+
 /// Parses one expression for a given bounded input.
 /// Tokens left over become `tail`
 fn parse_expr_bounded_inner(
@@ -239,6 +294,14 @@ fn parse_expr_bounded_inner(
 
 #[cfg(test)]
 mod tests {
+    use fervid_core::Node;
+    use swc_core::{
+        common::{BytePos, Spanned, comments::SingleThreadedComments},
+        ecma::ast::{BinaryOp, Expr},
+    };
+    use swc_ecma_lexer::Syntax;
+
+    use super::parse_expr_fast;
     use crate::{
         ParseErrorKind,
         tests::{default_options, parse_sfc_recoverable, slice_of},
@@ -267,5 +330,132 @@ mod tests {
                 assert_eq!(slice_of(source, diagnostic.span), expected_span, "{source}");
             }
         }
+    }
+
+    #[test]
+    fn fast_parse_accepts_only_whole_clean_input() {
+        let content = "/* lead */ foo(bar) // why";
+        let (expr, comments) = fast(content);
+        let expr = expr.expect("fast parse succeeds");
+        assert!(matches!(&*expr, Expr::Call(_)), "{expr:?}");
+        assert_eq!(text_of(content, expr.span()), "foo(bar)");
+        let (leading, trailing) = comment_texts(&comments);
+        assert_eq!(leading, [(expr.span_lo(), " lead ".to_string())]);
+        assert_eq!(trailing, [(expr.span_hi(), " why".to_string())]);
+
+        // Trailing tokens and syntax errors are left to the legacy parser
+        for content in ["a b", "a]", "a +", "a; b"] {
+            let (expr, _) = fast(content);
+            assert!(expr.is_none(), "{content}: {expr:?}");
+        }
+    }
+
+    #[test]
+    fn fast_parse_leaves_top_level_in_to_legacy_parser() {
+        // The public `parse_expr` stops before a top-level `in`
+        let (expr, _) = fast("'foo' in bar");
+        assert!(expr.is_none(), "{expr:?}");
+
+        // Inside parentheses `in` is always allowed
+        let content = "('foo' in bar)";
+        let (expr, _) = fast(content);
+        let expr = expr.expect("fast parse succeeds");
+        assert_eq!(text_of(content, expr.span()), content);
+    }
+
+    #[test]
+    fn top_level_in_keeps_expression_and_comments() {
+        let source = "<template>{{ // z\n'foo' in bar /* t */ }}</template>";
+        let outcome = parse_sfc_recoverable(source, &default_options());
+        assert!(outcome.hard_error.is_none(), "{:?}", outcome.hard_error);
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+        let template = outcome.descriptor.template.expect("template");
+        let [Node::Interpolation(interpolation)] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
+            panic!("Expected one interpolation")
+        };
+        let Expr::Bin(bin) = &*interpolation.value else {
+            panic!("expected binary expression, got {:?}", interpolation.value);
+        };
+        assert_eq!(bin.op, BinaryOp::In);
+        assert_eq!(slice_of(source, bin.span()), "'foo' in bar");
+
+        let [stored] = outcome.interpolation_comments.as_slice() else {
+            panic!("{:?}", outcome.interpolation_comments);
+        };
+        let (leading, trailing) = comment_texts(&stored.comments);
+        assert_eq!(leading, [(bin.span_lo(), " z".to_string())]);
+        assert_eq!(trailing, [(bin.span_hi(), " t ".to_string())]);
+    }
+
+    #[test]
+    fn fast_parse_refuses_recovered_errors() {
+        // SWC recovers from the duplicated flag: the legacy path must report it
+        for content in ["/foo/gg.test(foo)", "'foo' in bar && /foo/gg.test(foo)"] {
+            let (expr, _) = fast(content);
+            assert!(expr.is_none(), "{content}: {expr:?}");
+        }
+    }
+
+    #[test]
+    fn recovered_error_is_reported_by_legacy_parser() {
+        for source in [
+            r#"<template><div :foo="/foo/gg.test(foo)" /></template>"#,
+            r#"<template><div :foo="'foo' in bar && /foo/gg.test(foo)" /></template>"#,
+            r#"<template><div @click="'foo' in bar && /foo/gg.test(foo)" /></template>"#,
+            "<template>{{ 'foo' in bar && /foo/gg.test(foo) }}</template>",
+            // Decoded path
+            r#"<template><div :foo="'foo' in bar &amp;&amp; /foo/gg.test(foo)" /></template>"#,
+        ] {
+            let outcome = parse_sfc_recoverable(source, &default_options());
+            assert!(outcome.hard_error.is_none(), "{:?}", outcome.hard_error);
+            let [diagnostic] = outcome.diagnostics.as_slice() else {
+                panic!("{source}: {:?}", outcome.diagnostics);
+            };
+            assert!(matches!(
+                diagnostic.kind,
+                ParseErrorKind::EcmaSyntaxError(_)
+            ));
+            assert_eq!(slice_of(source, diagnostic.span), "/foo/gg", "{source}");
+        }
+    }
+
+    /// Where `content` starts in the tests calling `parse_expr_fast` directly
+    const LO: u32 = 10;
+
+    fn syntax() -> Syntax {
+        Syntax::Typescript(Default::default())
+    }
+
+    fn fast(content: &str) -> (Option<Box<Expr>>, SingleThreadedComments) {
+        let comments = SingleThreadedComments::default();
+        let hi = BytePos(LO + content.len() as u32);
+        let expr = parse_expr_fast(content, BytePos(LO), hi, syntax(), &comments);
+        (expr, comments)
+    }
+
+    fn text_of(content: &str, span: swc_core::common::Span) -> &str {
+        &content[(span.lo.0 - LO) as usize..(span.hi.0 - LO) as usize]
+    }
+
+    /// Comments as `(storage key, text)`
+    type CommentTexts = Vec<(BytePos, String)>;
+
+    /// Leading and trailing comments
+    fn comment_texts(comments: &SingleThreadedComments) -> (CommentTexts, CommentTexts) {
+        let (leading, trailing) = comments.clone().take_all();
+        let collect = |map: &swc_core::common::comments::SingleThreadedCommentsMapInner| {
+            let mut all: Vec<_> = map
+                .iter()
+                .flat_map(|(pos, list)| list.iter().map(move |c| (*pos, c.text.to_string())))
+                .collect();
+            all.sort();
+            all
+        };
+        (collect(&leading.borrow()), collect(&trailing.borrow()))
     }
 }

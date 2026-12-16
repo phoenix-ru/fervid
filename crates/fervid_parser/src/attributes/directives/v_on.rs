@@ -21,7 +21,7 @@ use crate::{
     ParseContext, ParseError, ParseErrorKind,
     attributes::directives::directive::{ParsedArgument, ParsedDirectiveName},
     decode::{DecodeContext, decode_run},
-    expression::js_trim,
+    expression::{js_trim, parse_expr_fast},
     remap::RemapSpans,
     structs::{DirectiveKind, LocatedAttribute, ParseResult, SfcParser},
 };
@@ -328,6 +328,15 @@ impl SfcParser<'_> {
         skip_non_success_errors: bool,
     ) -> ParseExprResult {
         // TODO: Do we actually need comments here?
+
+        let comments = SingleThreadedComments::default();
+
+        // Try the fast parser first
+        if let Some(expr) =
+            parse_expr_fast(content, lo, hi, self.options.expression_syntax, &comments)
+        {
+            return ParseExprResult::Valid(expr, Vec::new());
+        }
 
         let comments = SingleThreadedComments::default();
         let lexer = Lexer::new(
