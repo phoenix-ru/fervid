@@ -11,8 +11,12 @@ license = "Apache-2.0"
 
 [dependencies]
 fervid_core = { path = "../fervid_core", version = "0.2" }
-swc_core = { workspace = true , features = ["common", "ecma_ast"] }
+fxhash = { workspace = true }
+swc_core = { workspace = true , features = ["common", "ecma_ast", "ecma_utils", "ecma_visit"] }
 swc_ecma_lexer = { workspace = true }
 swc_ecma_parser = { workspace = true, features = ["unstable"] }
 swc_html_ast = { workspace = true }
+# TODO: Remove swc_html_parser dep
 swc_html_parser = { workspace = true }
+swc_html_utils = "18"
+memchr = "2.8.3"

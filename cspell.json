@@ -159,7 +159,19 @@
     "uppercases",
     "uppercased",
     "codepoint",
-    "unrefs"
+    "unrefs",
+    "mglyph",
+    "malignmark",
+    "mtext",
+    "rposition",
+    "FFFD",
+    "interp",
+    "mathml",
+    "memmem",
+    "scriptx",
+    "templatex",
+    "unknownname",
+    "remapper"
   ],
   "ignorePaths": [
     ".github/**",

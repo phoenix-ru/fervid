@@ -2,8 +2,9 @@
 /* eslint-disable */
 /** Fervid: a compiler for Vue.js written in Rust */
 export declare class Compiler {
-  options: FervidJsCompilerOptions
   constructor(options?: FervidJsCompilerOptions | undefined | null)
+  get options(): FervidJsCompilerOptions
+  set options(options: FervidJsCompilerOptions)
   compileSync(source: string, options: FervidCompileOptions): CompileResult
   compileAsync(source: string, options: FervidCompileOptions, signal?: AbortSignal | undefined | null): Promise<unknown>
 }
@@ -74,8 +75,8 @@ export interface CustomBlock {
 }
 
 export interface FervidCompileOptions {
-  /** Scope ID for prefixing injected CSS variables */
-  id: string
+  /** Scope ID. When omitted, the compiler hashes the source */
+  id?: string
   /** Filename is used for automatic component name inference and self-referential imports */
   filename: string
   /**
@@ -86,8 +87,8 @@ export interface FervidCompileOptions {
   isCustomElement?: boolean
   /** Generate a const instead of default export */
   genDefaultAs?: string
-  /** Enable, disable or error on props destructure */
-  propsDestructure?: boolean | 'error'
+  /** Inline the template in setup. Omit to use the production default */
+  inlineTemplate?: boolean
   /** Whether setup bindings need to be serialized */
   outputSetupBindings?: boolean
 }
@@ -122,11 +123,12 @@ export interface FervidJsCompilerOptions {
    * Default: files ending with `.ce.vue`
    */
   customElement?: undefined
-  diagnostics?: FervidJsCompilerOptionsDiagnostics
-}
-
-export interface FervidJsCompilerOptionsDiagnostics {
-  errorLinesColumns?: boolean
+  /** Enable, disable or error on props destructure */
+  propsDestructure?: boolean | 'error'
+  /** Options for the parser. Currently not all are exposed via NAPI */
+  parserOptions?: FervidJsCompilerParserOptions
+  /** Options for the compiler output */
+  outputOptions?: FervidJsCompilerOutputOptions
 }
 
 export interface FervidJsCompilerOptionsScript {
@@ -149,6 +151,17 @@ export interface FervidJsCompilerOptionsStyle {
 export interface FervidJsCompilerOptionsTemplate {
   /** Options for transforming asset URLs in template */
   transformAssetUrls?: boolean | FervidTransformAssetUrlsOptions
+}
+
+export interface FervidJsCompilerOutputOptions {
+  errorLinesColumns?: boolean
+}
+
+export interface FervidJsCompilerParserOptions {
+  /** Drop empty SFC blocks unless they carry `src`. Default: true */
+  ignoreEmpty?: boolean
+  /** Nonempty opening and closing interpolation delimiters. Defaults to `{{` and `}}` */
+  interpolationDelimiters?: [string, string]
 }
 
 export interface FervidTransformAssetUrlsOptions {

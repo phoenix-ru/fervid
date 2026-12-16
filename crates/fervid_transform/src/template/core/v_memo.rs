@@ -84,7 +84,7 @@ pub fn post_transform_memo(
     }
 
     codegen_node.value = ElementCodegenValue::WithMemoCall(Box::new(WithMemoCall {
-        expr: v_memo.to_owned(),
+        expr: v_memo.value.clone(),
         vnode_call: *vnode_call,
     }));
 

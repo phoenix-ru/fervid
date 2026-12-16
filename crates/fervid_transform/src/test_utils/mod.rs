@@ -1,10 +1,11 @@
 pub mod parser;
 
 use fervid_core::{
-    ElementNode, ExpressionPropNameNode, JsChildNode, Node, Property, StartingTag, fervid_atom,
+    ElementNode, ExpressionPropNameNode, JsChildNode, NameOnlyDirective, Node, Property,
+    SimpleDirective, StartingTag, fervid_atom,
 };
 use parser::parse_typescript_module;
-use swc_core::common::{SourceMap, sync::Lrc};
+use swc_core::common::{DUMMY_SP, SourceMap, sync::Lrc};
 use swc_core::ecma::ast::{Expr, Module, Pat};
 use swc_ecma_codegen::{Emitter, Node as CodegenNode, text_writer::JsWriter};
 
@@ -13,6 +14,17 @@ use self::parser::{parse_javascript_expr, parse_typescript_expr};
 pub fn js(raw: &str) -> Box<Expr> {
     parse_javascript_expr(raw, 0, Default::default()).unwrap().0
 }
+
+pub fn js_directive(raw: &str) -> SimpleDirective {
+    SimpleDirective {
+        value: js(raw),
+        spans: None,
+    }
+}
+
+pub const NAME_ONLY_DIRECTIVE: NameOnlyDirective = NameOnlyDirective {
+    name_span: DUMMY_SP,
+};
 
 pub fn pat(raw: &str) -> Box<Pat> {
     Box::new(

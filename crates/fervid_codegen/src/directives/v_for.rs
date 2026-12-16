@@ -478,13 +478,14 @@ mod tests {
         PatchFlags, PatchHints, StartingTag,
     };
 
-    use crate::test_utils::{js, pat};
+    use crate::test_utils::{NAME_ONLY_DIRECTIVE, js, js_directive, pat};
 
     use super::*;
 
     #[test]
     fn it_generates_all_v_for_params() {
         let v_for = VForDirective {
+            spans: None,
             parse_result: Box::new(ForParseResult {
                 source: js("items"),
                 value: pat("value"),
@@ -503,6 +504,7 @@ mod tests {
         assert_eq!(crate::test_utils::to_str(res), "(value,key,index)=>value");
 
         let v_for = VForDirective {
+            spans: None,
             parse_result: Box::new(ForParseResult {
                 source: js("items"),
                 value: pat("value"),
@@ -567,8 +569,9 @@ mod tests {
             panic!("loop input should be element");
         };
         element.starting_tag.directives = Some(Box::new(VueDirectives {
-            v_if: Some(js("ok")),
+            v_if: Some(js_directive("ok")),
             v_for: Some(VForDirective {
+                spans: None,
                 parse_result: Box::new(ForParseResult {
                     source: js("items"),
                     value: pat("item"),
@@ -707,7 +710,7 @@ mod tests {
             .directives
             .as_mut()
             .expect("memo directive should be present")
-            .v_if = Some(js("ok"));
+            .v_if = Some(js_directive("ok"));
         let (_, output) = transform_and_generate_node(node);
         assert!(output.contains("_ctx.ok?_withMemo([_ctx.x]"), "{output}");
     }
@@ -729,7 +732,7 @@ mod tests {
             .directives
             .as_mut()
             .expect("memo directive should be present")
-            .v_if = Some(js("ok"));
+            .v_if = Some(js_directive("ok"));
         let mut else_node = memo_element("Comp", ElementKind::Component, "[x]");
         let Node::Element(else_element) = &mut else_node else {
             panic!("expected v-else component");
@@ -739,7 +742,7 @@ mod tests {
             .directives
             .as_mut()
             .expect("memo directive should be present")
-            .v_else = Some(());
+            .v_else = Some(NAME_ONLY_DIRECTIVE);
         section.children.extend([if_node, else_node]);
 
         let (_, output) = transform_and_generate_node(root);
@@ -776,6 +779,7 @@ mod tests {
         };
         outer.starting_tag.directives = Some(Box::new(VueDirectives {
             v_for: Some(VForDirective {
+                spans: None,
                 parse_result: Box::new(ForParseResult {
                     source: js("items"),
                     value: pat("item"),
@@ -923,7 +927,7 @@ mod tests {
             panic!("memo input should be element");
         };
         element.starting_tag.directives = Some(Box::new(VueDirectives {
-            v_memo: Some(js(memo)),
+            v_memo: Some(js_directive(memo)),
             ..Default::default()
         }));
         node
@@ -946,6 +950,7 @@ mod tests {
             .as_mut()
             .expect("memo directive should be present")
             .v_for = Some(VForDirective {
+            spans: None,
             parse_result: Box::new(ForParseResult {
                 source: js("items"),
                 value: pat("item"),
@@ -1012,6 +1017,7 @@ mod tests {
         };
         root.starting_tag.directives = Some(Box::new(fervid_core::VueDirectives {
             v_for: Some(VForDirective {
+                spans: None,
                 parse_result: Box::new(ForParseResult {
                     source: js("items"),
                     value: pat("item"),
@@ -1027,14 +1033,16 @@ mod tests {
             ..Default::default()
         }));
         let mut template = fervid_core::SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(root)],
+            content: fervid_core::SfcTemplateContent::Inline(vec![Node::Element(root)]),
             span: DUMMY_SP,
         };
         let descriptor = fervid_core::SfcDescriptor::default();
         let options = fervid_transform::TransformSfcOptions {
             is_prod: false,
             is_ce: false,
+            inline_template: false,
             props_destructure: Default::default(),
             scope_id: "",
             filename: "anonymous.vue",
@@ -1049,7 +1057,10 @@ mod tests {
         );
 
         let mut codegen_ctx = CodegenContext::default();
-        let result = codegen_ctx.generate_node(&template.roots[0], true);
+        let result = codegen_ctx.generate_node(
+            &template.content.as_inline().expect("inline template")[0],
+            true,
+        );
 
         assert_eq!(
             crate::test_utils::to_str(result),
@@ -1075,6 +1086,7 @@ mod tests {
         ];
         root.starting_tag.directives = Some(Box::new(fervid_core::VueDirectives {
             v_for: Some(VForDirective {
+                spans: None,
                 parse_result: Box::new(ForParseResult {
                     source: js("3"),
                     value: pat("i"),
@@ -1090,14 +1102,16 @@ mod tests {
             ..Default::default()
         }));
         let mut template = fervid_core::SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(root)],
+            content: fervid_core::SfcTemplateContent::Inline(vec![Node::Element(root)]),
             span: DUMMY_SP,
         };
         let descriptor = fervid_core::SfcDescriptor::default();
         let options = fervid_transform::TransformSfcOptions {
             is_prod: false,
             is_ce: false,
+            inline_template: false,
             props_destructure: Default::default(),
             scope_id: "",
             filename: "anonymous.vue",
@@ -1112,7 +1126,10 @@ mod tests {
         );
 
         let mut codegen_ctx = CodegenContext::default();
-        let result = codegen_ctx.generate_node(&template.roots[0], true);
+        let result = codegen_ctx.generate_node(
+            &template.content.as_inline().expect("inline template")[0],
+            true,
+        );
 
         assert_eq!(
             crate::test_utils::to_str(result),
@@ -1213,11 +1230,11 @@ mod tests {
         // <template v-for="item in items" :key="item.id"><template v-pre><div /></template></template>
         for directives in [
             VueDirectives {
-                v_cloak: Some(()),
+                v_cloak: Some(NAME_ONLY_DIRECTIVE),
                 ..Default::default()
             },
             VueDirectives {
-                v_pre: Some(()),
+                v_pre: Some(NAME_ONLY_DIRECTIVE),
                 ..Default::default()
             },
         ] {
@@ -1501,6 +1518,7 @@ mod tests {
         root.children = children;
         root.starting_tag.directives = Some(Box::new(VueDirectives {
             v_for: Some(VForDirective {
+                spans: None,
                 parse_result: Box::new(ForParseResult {
                     source: js("items"),
                     value: pat("item"),
@@ -1520,14 +1538,16 @@ mod tests {
 
     fn transform_and_generate_node(root: Node) -> (Node, String) {
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![root],
+            content: fervid_core::SfcTemplateContent::Inline(vec![root]),
             span: DUMMY_SP,
         };
         let descriptor = SfcDescriptor::default();
         let options = fervid_transform::TransformSfcOptions {
             is_prod: false,
             is_ce: false,
+            inline_template: false,
             props_destructure: Default::default(),
             scope_id: "",
             filename: "anonymous.vue",
@@ -1547,7 +1567,9 @@ mod tests {
         );
 
         let root = template
-            .roots
+            .content
+            .as_inline_mut()
+            .expect("inline template")
             .pop()
             .expect("keyed template must have a root");
         let mut codegen_ctx = CodegenContext::default();
@@ -1691,6 +1713,8 @@ mod tests {
             patch_hints: PatchHints::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 
@@ -1704,6 +1728,7 @@ mod tests {
             .push(crate::test_utils::v_bind_attribute("key", "i"));
         child.starting_tag.directives = Some(Box::new(VueDirectives {
             v_for: Some(VForDirective {
+                spans: None,
                 parse_result: Box::new(ForParseResult {
                     source: js(source),
                     value: pat("i"),
@@ -1721,14 +1746,16 @@ mod tests {
         child.children.push(Node::Text("hey".into(), DUMMY_SP));
 
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(child)],
+            content: fervid_core::SfcTemplateContent::Inline(vec![Node::Element(child)]),
             span: DUMMY_SP,
         };
         let descriptor = SfcDescriptor::default();
         let options = fervid_transform::TransformSfcOptions {
             is_prod: true,
             is_ce: false,
+            inline_template: false,
             props_destructure: Default::default(),
             scope_id: "",
             filename: "anonymous.vue",
@@ -1757,7 +1784,12 @@ mod tests {
             transform_ctx.errors
         );
 
-        let root = template.roots.pop().expect("loop must retain a root");
+        let root = template
+            .content
+            .as_inline_mut()
+            .expect("inline template")
+            .pop()
+            .expect("loop must retain a root");
         let mut codegen_ctx = CodegenContext::default();
         crate::test_utils::to_str(codegen_ctx.generate_node(&root, true))
     }

@@ -1,7 +1,7 @@
 use fervid_core::{
     ConditionalNodeSequence, ElementCodegenNode, ElementCodegenValue, ElementKind, ElementNode,
-    ForNode, Node, PatchFlags, PatchHints, SfcTemplateBlock, StartingTag, VNodeCall, VNodeCallTag,
-    VNodeChildren, fervid_atom,
+    ForNode, Node, PatchFlags, PatchHints, SfcTemplateBlock, SfcTemplateContent, StartingTag,
+    VNodeCall, VNodeCallTag, VNodeChildren, fervid_atom,
 };
 use smallvec::SmallVec;
 
@@ -25,6 +25,10 @@ pub fn transform_and_record_template(
     template: &mut SfcTemplateBlock,
     ctx: &mut TransformSfcContext,
 ) {
+    let SfcTemplateContent::Inline(ref mut template_roots) = template.content else {
+        return;
+    };
+
     if ctx.bindings_helper.template_scopes.is_empty() {
         ctx.bindings_helper.template_scopes.push(TemplateScope {
             variables: SmallVec::new(),
@@ -34,17 +38,16 @@ pub fn transform_and_record_template(
 
     // Optimize conditional sequences within template root
     let node_transforms = ctx.node_transforms.clone();
-    node_transforms.pre_transform_children(ctx, &mut template.roots, ElementKind::Element, 0);
+    node_transforms.pre_transform_children(ctx, template_roots, ElementKind::Element, 0);
 
     // Merge more than 1 child into a separate `<template>` element so that Fragment gets generated.
     // #11: Do this only when not all children are `TextNode`s.
-    if template.roots.len() > 1
-        && !template
-            .roots
+    if template_roots.len() > 1
+        && !template_roots
             .iter()
             .all(|r| matches!(r, Node::Text(_, _) | Node::Interpolation(_)))
     {
-        let all_roots = std::mem::replace(&mut template.roots, Vec::with_capacity(1));
+        let all_roots = std::mem::replace(template_roots, Vec::with_capacity(1));
 
         let mut patch_hints = PatchHints::default();
         patch_hints.flags |= PatchFlags::StableFragment;
@@ -68,6 +71,9 @@ pub fn transform_and_record_template(
                 directives: None,
             },
             children: all_roots,
+            // Synthetic wrapper: no source ranges exist to record
+            namespace: Default::default(),
+            spans: None,
             template_scope: 0,
             patch_hints: patch_hints.clone(),
             span: template.span,
@@ -87,12 +93,12 @@ pub fn transform_and_record_template(
                 cache: Default::default(),
             })),
         });
-        template.roots.push(new_root);
+        template_roots.push(new_root);
     }
 
     let mut template_visitor = TemplateVisitor::new(ctx);
 
-    for node in template.roots.iter_mut() {
+    for node in template_roots.iter_mut() {
         node.visit_mut_with(&mut template_visitor);
     }
 }
@@ -235,12 +241,12 @@ mod tests {
     use swc_core::common::DUMMY_SP;
     use swc_core::{
         common::{BytePos, Span},
-        ecma::ast::{EsVersion, Pat},
+        ecma::ast::{ArrowFunctionBody, EsVersion, Pat},
     };
     use swc_ecma_parser::{Lexer, Parser, StringInput, Syntax, TsSyntax};
 
     use crate::test_utils::element_from_tag;
-    use crate::test_utils::{js, pat, to_str};
+    use crate::test_utils::{NAME_ONLY_DIRECTIVE, js, js_directive, pat, to_str};
 
     use super::*;
 
@@ -253,8 +259,9 @@ mod tests {
         //   <h3 v-else>else</h3>
         // </div></template>
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(ElementNode {
+            content: SfcTemplateContent::Inline(vec![Node::Element(ElementNode {
                 starting_tag: StartingTag {
                     tag_name: "div".into(),
                     attributes: vec![],
@@ -266,15 +273,25 @@ mod tests {
                 patch_hints: Default::default(),
                 span: DUMMY_SP,
                 codegen_node: None,
-            })],
+                namespace: Default::default(),
+                spans: None,
+            })]),
             span: DUMMY_SP,
         };
 
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
         // Template roots: one div
-        assert_eq!(1, sfc_template.roots.len());
-        let Node::Element(ref div) = sfc_template.roots[0] else {
+        assert_eq!(
+            1,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
+        let Node::Element(ref div) = sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("Root is not an element")
         };
 
@@ -304,16 +321,26 @@ mod tests {
         //   <h3 v-else>else</h3>
         // </template>
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![if_node(), else_if_node(), else_node()],
+            content: SfcTemplateContent::Inline(vec![if_node(), else_if_node(), else_node()]),
             span: DUMMY_SP,
         };
 
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
         // Template roots: one conditional sequence
-        assert_eq!(1, sfc_template.roots.len());
-        let Node::ConditionalSeq(ref seq) = sfc_template.roots[0] else {
+        assert_eq!(
+            1,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
+        let Node::ConditionalSeq(ref seq) =
+            sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("Root is not a conditional sequence")
         };
 
@@ -335,16 +362,25 @@ mod tests {
         //   <h1 v-if="true">if</h1>
         // </template>
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![if_node(), if_node()],
+            content: SfcTemplateContent::Inline(vec![if_node(), if_node()]),
             span: DUMMY_SP,
         };
 
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
         // Template roots: two conditional sequences inside one root
-        assert_eq!(1, sfc_template.roots.len());
-        let Node::Element(ref root) = sfc_template.roots[0] else {
+        assert_eq!(
+            1,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
+        let Node::Element(ref root) = sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("root is not an element")
         };
         let Node::ConditionalSeq(ref seq) = root.children[0] else {
@@ -369,16 +405,30 @@ mod tests {
         //   <h2 v-else-if="foo">else-if</h2>
         // </template>
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![if_node(), else_if_node(), if_node(), else_if_node()],
+            content: SfcTemplateContent::Inline(vec![
+                if_node(),
+                else_if_node(),
+                if_node(),
+                else_if_node(),
+            ]),
             span: DUMMY_SP,
         };
 
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
         // Template roots: two conditional sequences inside one root
-        assert_eq!(1, sfc_template.roots.len());
-        let Node::Element(ref root) = sfc_template.roots[0] else {
+        assert_eq!(
+            1,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
+        let Node::Element(ref root) = sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("root is not an element")
         };
         let Node::ConditionalSeq(ref seq) = root.children[0] else {
@@ -401,16 +451,25 @@ mod tests {
         //   <h3 v-else>else</h3>
         // </template>
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![else_if_node(), else_node()],
+            content: SfcTemplateContent::Inline(vec![else_if_node(), else_node()]),
             span: DUMMY_SP,
         };
 
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
         // Template root children: still two
-        assert_eq!(1, sfc_template.roots.len());
-        let Node::Element(ref root) = sfc_template.roots[0] else {
+        assert_eq!(
+            1,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
+        let Node::Element(ref root) = sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("root is not an element")
         };
         assert!(matches!(root.children[0], Node::Element(_)));
@@ -424,20 +483,29 @@ mod tests {
         //   hello {{ 1 + 1 }}
         // </template>
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![
+            content: SfcTemplateContent::Inline(vec![
                 Node::Text("text".into(), DUMMY_SP),
                 Node::Interpolation(Interpolation {
                     value: js("1 + 1"),
                     template_scope: 0,
                     patch_flag: false,
                     span: DUMMY_SP,
+                    spans: None,
                 }),
-            ],
+            ]),
             span: DUMMY_SP,
         };
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
-        assert_eq!(2, sfc_template.roots.len());
+        assert_eq!(
+            2,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
 
         // Should get merged
         // <template>
@@ -445,14 +513,16 @@ mod tests {
         //   <div />
         // </template>
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![
+            content: SfcTemplateContent::Inline(vec![
                 Node::Text("text".into(), DUMMY_SP),
                 Node::Interpolation(Interpolation {
                     value: js("1 + 1"),
                     template_scope: 0,
                     patch_flag: false,
                     span: DUMMY_SP,
+                    spans: None,
                 }),
                 Node::Element(ElementNode {
                     tag_type: ElementKind::Element,
@@ -466,12 +536,21 @@ mod tests {
                     patch_hints: PatchHints::default(),
                     span: DUMMY_SP,
                     codegen_node: None,
+                    namespace: Default::default(),
+                    spans: None,
                 }),
-            ],
+            ]),
             span: DUMMY_SP,
         };
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
-        assert_eq!(1, sfc_template.roots.len());
+        assert_eq!(
+            1,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
     }
 
     #[test]
@@ -487,8 +566,9 @@ mod tests {
         //   <h3 v-else>else</h3>
         // </div></template>
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(ElementNode {
+            content: SfcTemplateContent::Inline(vec![Node::Element(ElementNode {
                 starting_tag: StartingTag {
                     tag_name: "div".into(),
                     attributes: vec![],
@@ -509,15 +589,25 @@ mod tests {
                 patch_hints: Default::default(),
                 span: DUMMY_SP,
                 codegen_node: None,
-            })],
+                namespace: Default::default(),
+                spans: None,
+            })]),
             span: DUMMY_SP,
         };
 
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
         // Template roots: one div
-        assert_eq!(1, sfc_template.roots.len());
-        let Node::Element(ref div) = sfc_template.roots[0] else {
+        assert_eq!(
+            1,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
+        let Node::Element(ref div) = sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("Root is not an element")
         };
 
@@ -547,6 +637,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         });
 
         let no_directives2 = Node::Element(ElementNode {
@@ -563,19 +655,30 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         });
 
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![no_directives1, no_directives2],
+            content: SfcTemplateContent::Inline(vec![no_directives1, no_directives2]),
             span: DUMMY_SP,
         };
 
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
         // Template root: both children nodes are still present
-        assert_eq!(1, sfc_template.roots.len());
-        let Node::Element(ref root) = sfc_template.roots[0] else {
+        assert_eq!(
+            1,
+            sfc_template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .len()
+        );
+        let Node::Element(ref root) = sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("root is not an element")
         };
         assert_eq!(2, root.children.len());
@@ -588,13 +691,15 @@ mod tests {
         };
 
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(ElementNode {
+            content: SfcTemplateContent::Inline(vec![Node::Element(ElementNode {
                 starting_tag: StartingTag {
                     tag_name: "template".into(),
                     attributes: vec![],
                     directives: Some(Box::new(VueDirectives {
                         v_for: Some(VForDirective {
+                            spans: None,
                             parse_result: Box::new(ForParseResult {
                                 source: js("item.items"),
                                 value: pat("item"),
@@ -609,9 +714,8 @@ mod tests {
                         }),
                         v_slot: Some(fervid_core::VSlotDirective {
                             slot_name: None,
-                            value: Some(Box::new(swc_core::ecma::ast::Pat::Ident(
-                                slot_prop.into(),
-                            ))),
+                            value: vec![swc_core::ecma::ast::Pat::Ident(slot_prop.into())],
+                            spans: None,
                         }),
                         ..Default::default()
                     })),
@@ -621,20 +725,25 @@ mod tests {
                     template_scope: 0,
                     patch_flag: false,
                     span: DUMMY_SP,
+                    spans: None,
                 })],
                 template_scope: 0,
                 tag_type: ElementKind::Template,
                 patch_hints: Default::default(),
                 span: DUMMY_SP,
                 codegen_node: None,
-            })],
+                namespace: Default::default(),
+                spans: None,
+            })]),
             span: DUMMY_SP,
         };
         let mut ctx = TransformSfcContext::anonymous();
 
         transform_and_record_template(&mut sfc_template, &mut ctx);
 
-        let Node::Element(template) = &sfc_template.roots[0] else {
+        let Node::Element(template) =
+            &sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("Template v-for slot should remain an element")
         };
         let directives = template
@@ -733,7 +842,7 @@ mod tests {
         // <Comp #[name]="{ name }">{{ name + outside }}</Comp>
         let (slot_name, slot_props, body) = transform_component_slot_with_name(
             Some(StrOrExpr::Expr(js("name"))),
-            "{ name }",
+            &["{ name }"],
             "name + outside",
         );
 
@@ -747,7 +856,7 @@ mod tests {
         // <Comp #[name]="{ name, other = name, external = outside }">{{ other + external }}</Comp>
         let (slot_name, slot_props, body) = transform_component_slot_with_name(
             Some(StrOrExpr::Expr(js("name"))),
-            "{ name, other = name, external = outside }",
+            &["{ name, other = name, external = outside }"],
             "other + external",
         );
 
@@ -767,8 +876,13 @@ mod tests {
             let inner = component_with_slot("Foo", None, vec![]);
             let middle = component_with_slot("Other", Some("{ x }"), vec![inner]);
             let mut template = SfcTemplateBlock {
+                content_span: DUMMY_SP,
                 lang: "html".into(),
-                roots: vec![component_with_slot("Foo", Some("{ Foo }"), vec![middle])],
+                content: SfcTemplateContent::Inline(vec![component_with_slot(
+                    "Foo",
+                    Some("{ Foo }"),
+                    vec![middle],
+                )]),
                 span: DUMMY_SP,
             };
             let mut ctx = TransformSfcContext::anonymous();
@@ -784,7 +898,8 @@ mod tests {
 
             assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
             assert_eq!(ctx.directive_scopes.v_slot, 0);
-            let (outer, outer_vnode) = expect_element_vnode(&template.roots[0]);
+            let (outer, outer_vnode) =
+                expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
             let (middle, _) = expect_element_vnode(&outer.children[0]);
             let (_, inner_vnode) = expect_element_vnode(&middle.children[0]);
             for vnode in [outer_vnode, inner_vnode] {
@@ -799,8 +914,9 @@ mod tests {
     #[test]
     fn it_builds_props_for_directive_only_elements() {
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(ElementNode {
+            content: SfcTemplateContent::Inline(vec![Node::Element(ElementNode {
                 starting_tag: StartingTag {
                     tag_name: "div".into(),
                     attributes: vec![],
@@ -811,6 +927,7 @@ mod tests {
                             modifiers: vec![],
                             value: None,
                             span: DUMMY_SP,
+                            spans: None,
                         }],
                         ..Default::default()
                     })),
@@ -821,13 +938,16 @@ mod tests {
                 patch_hints: Default::default(),
                 span: DUMMY_SP,
                 codegen_node: None,
-            })],
+                namespace: Default::default(),
+                spans: None,
+            })]),
             span: DUMMY_SP,
         };
 
         transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
-        let Node::Element(element) = &sfc_template.roots[0] else {
+        let Node::Element(element) = &sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("Expected directive-only element")
         };
         let fervid_core::ElementCodegenValue::VNodeCall(vnode_call) = &element
@@ -854,7 +974,7 @@ mod tests {
     fn it_transforms_v_html_and_removes_children() {
         let mut template = directive_element(
             VueDirectives {
-                v_html: Some(js("html")),
+                v_html: Some(js_directive("html")),
                 ..Default::default()
             },
             vec![Node::Text(fervid_atom!("ignored"), DUMMY_SP)],
@@ -863,7 +983,8 @@ mod tests {
 
         transform_and_record_template(&mut template, &mut ctx);
 
-        let (element, vnode_call) = expect_element_vnode(&template.roots[0]);
+        let (element, vnode_call) =
+            expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert!(element.children.is_empty());
         assert!(vnode_call.directives.is_none());
         assert!(vnode_call.patch_hints.flags.contains(PatchFlags::Props));
@@ -887,7 +1008,7 @@ mod tests {
     fn it_transforms_v_text_and_removes_children() {
         let mut template = directive_element(
             VueDirectives {
-                v_text: Some(js("text")),
+                v_text: Some(js_directive("text")),
                 ..Default::default()
             },
             vec![Node::Text(fervid_atom!("ignored"), DUMMY_SP)],
@@ -896,7 +1017,8 @@ mod tests {
 
         transform_and_record_template(&mut template, &mut ctx);
 
-        let (element, vnode_call) = expect_element_vnode(&template.roots[0]);
+        let (element, vnode_call) =
+            expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert!(element.children.is_empty());
         assert!(vnode_call.directives.is_none());
         assert!(vnode_call.patch_hints.flags.contains(PatchFlags::Props));
@@ -924,7 +1046,7 @@ mod tests {
     fn it_transforms_v_show_to_runtime_directive() {
         let mut template = directive_element(
             VueDirectives {
-                v_show: Some(js("visible")),
+                v_show: Some(js_directive("visible")),
                 ..Default::default()
             },
             vec![Node::Text(fervid_atom!("content"), DUMMY_SP)],
@@ -933,7 +1055,8 @@ mod tests {
 
         transform_and_record_template(&mut template, &mut ctx);
 
-        let (element, vnode_call) = expect_element_vnode(&template.roots[0]);
+        let (element, vnode_call) =
+            expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert_eq!(element.children.len(), 1);
         assert!(vnode_call.patch_hints.flags.contains(PatchFlags::NeedPatch));
         assert_eq!(
@@ -953,7 +1076,7 @@ mod tests {
     fn it_erases_v_cloak_without_affecting_children() {
         let mut template = directive_element(
             VueDirectives {
-                v_cloak: Some(()),
+                v_cloak: Some(NAME_ONLY_DIRECTIVE),
                 ..Default::default()
             },
             vec![Node::Text(fervid_atom!("content"), DUMMY_SP)],
@@ -961,7 +1084,8 @@ mod tests {
 
         transform_and_record_template(&mut template, &mut TransformSfcContext::anonymous());
 
-        let (element, vnode_call) = expect_element_vnode(&template.roots[0]);
+        let (element, vnode_call) =
+            expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert_eq!(element.children.len(), 1);
         assert!(vnode_call.props.is_none());
         assert!(vnode_call.directives.is_none());
@@ -975,8 +1099,9 @@ mod tests {
             "div",
             ElementKind::Element,
             vec![VOnDirective {
+                spans: None,
                 event: Some(StrOrExpr::Expr(js("event"))),
-                handler: Some(js("handler")),
+                handler: Some(ArrowFunctionBody::Expr(js("handler"))),
                 modifiers: vec![],
                 span: DUMMY_SP,
             }],
@@ -985,7 +1110,8 @@ mod tests {
 
         transform_and_record_template(&mut template, &mut ctx);
 
-        let (_, vnode_call) = expect_element_vnode(&template.roots[0]);
+        let (_, vnode_call) =
+            expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert!(vnode_call.patch_hints.flags.contains(PatchFlags::FullProps));
         let Some(PropsExpression::ObjectExpression(props)) = vnode_call.props.as_ref() else {
             panic!("Dynamic handler key should remain object props")
@@ -1014,8 +1140,9 @@ mod tests {
             "div",
             ElementKind::Element,
             vec![VOnDirective {
+                spans: None,
                 event: Some(fervid_atom!("vue:mounted").into()),
-                handler: Some(js("handler")),
+                handler: Some(ArrowFunctionBody::Expr(js("handler"))),
                 modifiers: vec![],
                 span: DUMMY_SP,
             }],
@@ -1023,7 +1150,8 @@ mod tests {
 
         transform_and_record_template(&mut template, &mut TransformSfcContext::anonymous());
 
-        let (_, vnode_call) = expect_element_vnode(&template.roots[0]);
+        let (_, vnode_call) =
+            expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert!(!vnode_call.needs_patch);
         assert!(vnode_call.patch_hints.flags.contains(PatchFlags::NeedPatch));
     }
@@ -1035,14 +1163,16 @@ mod tests {
             ElementKind::Element,
             vec![
                 VOnDirective {
+                    spans: None,
                     event: Some(fervid_atom!("click").into()),
-                    handler: Some(js("first")),
+                    handler: Some(ArrowFunctionBody::Expr(js("first"))),
                     modifiers: vec![],
                     span: DUMMY_SP,
                 },
                 VOnDirective {
+                    spans: None,
                     event: Some(fervid_atom!("click").into()),
-                    handler: Some(js("second")),
+                    handler: Some(ArrowFunctionBody::Expr(js("second"))),
                     modifiers: vec![],
                     span: DUMMY_SP,
                 },
@@ -1051,7 +1181,8 @@ mod tests {
 
         transform_and_record_template(&mut template, &mut TransformSfcContext::anonymous());
 
-        let (_, vnode_call) = expect_element_vnode(&template.roots[0]);
+        let (_, vnode_call) =
+            expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
         let prop = expect_object_prop(vnode_call, "onClick");
         let JsChildNode::ArrayExpression(handlers) = &prop.value else {
             panic!("Duplicate handlers should produce an array")
@@ -1071,8 +1202,9 @@ mod tests {
                 tag_name,
                 tag_type,
                 vec![VOnDirective {
+                    spans: None,
                     event: None,
-                    handler: Some(js("listeners")),
+                    handler: Some(ArrowFunctionBody::Expr(js("listeners"))),
                     modifiers: vec![],
                     span: DUMMY_SP,
                 }],
@@ -1080,7 +1212,8 @@ mod tests {
 
             transform_and_record_template(&mut template, &mut TransformSfcContext::anonymous());
 
-            let (_, vnode_call) = expect_element_vnode(&template.roots[0]);
+            let (_, vnode_call) =
+                expect_element_vnode(&template.content.as_inline().expect("inline template")[0]);
             let Some(PropsExpression::CallExpression(call)) = vnode_call.props.as_ref() else {
                 panic!("Argumentless v-on should produce a helper call")
             };
@@ -1128,7 +1261,8 @@ mod tests {
         );
         transform_and_record_template(&mut static_ref, &mut TransformSfcContext::anonymous());
 
-        let vnode_call = expect_for_vnode(&static_ref.roots[0]);
+        let vnode_call =
+            expect_for_vnode(&static_ref.content.as_inline().expect("inline template")[0]);
         assert!(!vnode_call.is_block);
         assert!(vnode_call.needs_patch);
         assert!(vnode_call.patch_hints.flags.contains(PatchFlags::NeedPatch));
@@ -1150,7 +1284,12 @@ mod tests {
             &mut TransformSfcContext::anonymous(),
         );
 
-        let vnode_call = expect_for_vnode(&childless_custom_directive.roots[0]);
+        let vnode_call = expect_for_vnode(
+            &childless_custom_directive
+                .content
+                .as_inline()
+                .expect("inline template")[0],
+        );
         assert!(!vnode_call.is_block);
         assert!(vnode_call.needs_patch);
         assert!(vnode_call.patch_hints.flags.contains(PatchFlags::NeedPatch));
@@ -1167,11 +1306,17 @@ mod tests {
                 template_scope: 0,
                 patch_flag: false,
                 span: DUMMY_SP,
+                spans: None,
             })],
         );
         transform_and_record_template(&mut custom_directive, &mut TransformSfcContext::anonymous());
 
-        let vnode_call = expect_for_vnode(&custom_directive.roots[0]);
+        let vnode_call = expect_for_vnode(
+            &custom_directive
+                .content
+                .as_inline()
+                .expect("inline template")[0],
+        );
         assert!(vnode_call.is_block);
         assert!(vnode_call.is_block_required);
         assert!(vnode_call.patch_hints.flags.contains(PatchFlags::Text));
@@ -1192,7 +1337,7 @@ mod tests {
             &mut ctx,
         );
 
-        let child = expect_for_vnode(&template.roots[0]);
+        let child = expect_for_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert!(!child.is_block);
         assert_eq!(child.patch_hints.flags, PatchFlags::NeedPatch);
     }
@@ -1214,7 +1359,7 @@ mod tests {
             &mut ctx,
         );
 
-        let child = expect_for_vnode(&template.roots[0]);
+        let child = expect_for_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert!(!child.is_block);
         assert_eq!(child.patch_hints.flags, PatchFlags::NeedPatch);
     }
@@ -1227,8 +1372,9 @@ mod tests {
             let mut template = for_element(
                 js("3"),
                 vec![AttributeOrBinding::VOn(VOnDirective {
+                    spans: None,
                     event: Some(StrOrExpr::Str(event.into())),
-                    handler: Some(js("handler")),
+                    handler: Some(ArrowFunctionBody::Expr(js("handler"))),
                     modifiers: vec![],
                     span: DUMMY_SP,
                 })],
@@ -1241,7 +1387,8 @@ mod tests {
             );
             transform_and_record_template(&mut template, &mut TransformSfcContext::anonymous());
 
-            let vnode_call = expect_for_vnode(&template.roots[0]);
+            let vnode_call =
+                expect_for_vnode(&template.content.as_inline().expect("inline template")[0]);
             assert!(vnode_call.is_block, "{event} should preserve the block");
             assert!(
                 vnode_call.is_block_required,
@@ -1262,7 +1409,7 @@ mod tests {
             &mut ctx,
         );
 
-        let child = expect_for_vnode(&template.roots[0]);
+        let child = expect_for_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert!(!child.is_block);
         assert_eq!(child.patch_hints.flags, PatchFlags::Text);
     }
@@ -1272,7 +1419,8 @@ mod tests {
         let mut template = for_element(js("items"), vec![], vec![], vec![]);
         transform_and_record_template(&mut template, &mut TransformSfcContext::anonymous());
 
-        let vnode_call = expect_for_vnode(&template.roots[0]);
+        let vnode_call =
+            expect_for_vnode(&template.content.as_inline().expect("inline template")[0]);
         assert!(vnode_call.is_block);
         assert!(!vnode_call.is_block_required);
     }
@@ -1293,6 +1441,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         };
         // <div v-if="false"></div>
         let div = ElementNode {
@@ -1301,7 +1451,7 @@ mod tests {
                 tag_name: "div".into(),
                 attributes: vec![],
                 directives: Some(Box::new(VueDirectives {
-                    v_if: Some(js("false")),
+                    v_if: Some(js_directive("false")),
                     ..Default::default()
                 })),
             },
@@ -1310,6 +1460,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         };
         // <template></template>
         let tmpl = ElementNode {
@@ -1324,10 +1476,13 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         };
         let sfc_tmpl = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![],
+            content: SfcTemplateContent::Inline(vec![]),
             span: DUMMY_SP,
         };
 
@@ -1347,12 +1502,25 @@ mod tests {
 
             let mut sfc_template = sfc_tmpl.clone();
             if include_div {
-                sfc_template.roots.push(Node::Element(div.clone()));
+                sfc_template
+                    .content
+                    .as_inline_mut()
+                    .expect("inline template")
+                    .push(Node::Element(div.clone()));
             }
-            sfc_template.roots.push(Node::Element(template));
+            sfc_template
+                .content
+                .as_inline_mut()
+                .expect("inline template")
+                .push(Node::Element(template));
             transform_and_record_template(&mut sfc_template, &mut TransformSfcContext::anonymous());
 
-            let Some(Node::ConditionalSeq(cond)) = sfc_template.roots.pop() else {
+            let Some(Node::ConditionalSeq(cond)) = sfc_template
+                .content
+                .as_inline_mut()
+                .expect("inline template")
+                .pop()
+            else {
                 panic!("root is not a conditional seq")
             };
 
@@ -1371,7 +1539,11 @@ mod tests {
 
         // <template v-if="val"><p>text</p></template>
         {
-            let cond = prepare(Some(directives!(v_if: Some(js("val")))), None, false);
+            let cond = prepare(
+                Some(directives!(v_if: Some(js_directive("val")))),
+                None,
+                false,
+            );
 
             // Folded to `<p v-if="val">text</p>`
             let cond_node = expect_element(&cond.if_node.node);
@@ -1388,7 +1560,8 @@ mod tests {
         {
             let cond = prepare(
                 Some(
-                    directives!(v_if: Some(js("val")), v_for: Some(VForDirective {
+                    directives!(v_if: Some(js_directive("val")), v_for: Some(VForDirective {
+                        spans: None,
                         parse_result: Box::new(ForParseResult {
                             source: js("3"),
                             value: pat("i"),
@@ -1423,8 +1596,9 @@ mod tests {
         // <template v-if="val"><p v-for="j in 3">text</p></template>
         {
             let cond = prepare(
-                Some(directives!(v_if: Some(js("val")))),
+                Some(directives!(v_if: Some(js_directive("val")))),
                 Some(directives!(v_for: Some(VForDirective {
+                    spans: None,
                     parse_result: Box::new(ForParseResult {
                         source: js("3"),
                         value: pat("j"),
@@ -1457,7 +1631,8 @@ mod tests {
         {
             let cond = prepare(
                 Some(
-                    directives!(v_if: Some(js("val")), v_for: Some(VForDirective {
+                    directives!(v_if: Some(js_directive("val")), v_for: Some(VForDirective {
+                        spans: None,
                         parse_result: Box::new(ForParseResult {
                             source: js("3"),
                             value: pat("i"),
@@ -1472,6 +1647,7 @@ mod tests {
                     })),
                 ),
                 Some(directives!(v_for: Some(VForDirective {
+                    spans: None,
                     parse_result: Box::new(ForParseResult {
                         source: js("3"),
                         value: pat("j"),
@@ -1510,7 +1686,11 @@ mod tests {
         // <div v-if="false"></div>
         // <template v-else-if="val"><p>text</p></template>
         {
-            let cond = prepare(Some(directives!(v_else_if: Some(js("val")))), None, true);
+            let cond = prepare(
+                Some(directives!(v_else_if: Some(js_directive("val")))),
+                None,
+                true,
+            );
 
             // Folded to `<div v-if="false"></div><p v-else-if="val">text</p>`
             assert!(expect_element(&cond.if_node.node).starting_tag.tag_name == "div");
@@ -1528,7 +1708,11 @@ mod tests {
         // <div v-if="false"></div>
         // <template v-else><p>text</p></template>
         {
-            let cond = prepare(Some(directives!(v_else: Some(()))), None, true);
+            let cond = prepare(
+                Some(directives!(v_else: Some(NAME_ONLY_DIRECTIVE))),
+                None,
+                true,
+            );
 
             // Folded to `<div v-if="false"></div><p v-else-if="val">text</p>`
             assert!(expect_element(&cond.if_node.node).starting_tag.tag_name == "div");
@@ -1573,7 +1757,7 @@ mod tests {
     fn transform_template_source(source: &str, ctx: &mut TransformSfcContext) -> SfcTemplateBlock {
         let source = format!("<template>{source}</template>");
         let mut errors = vec![];
-        let descriptor = fervid_parser::SfcParser::new(&source, &mut errors)
+        let descriptor = fervid_parser::SwcHtmlSfcParser::new(&source, &mut errors)
             .parse_sfc()
             .expect("upstream template must parse");
         assert!(errors.is_empty(), "{errors:?}");
@@ -1624,8 +1808,9 @@ mod tests {
 
     fn directive_element(directives: VueDirectives, children: Vec<Node>) -> SfcTemplateBlock {
         SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(ElementNode {
+            content: SfcTemplateContent::Inline(vec![Node::Element(ElementNode {
                 starting_tag: StartingTag {
                     tag_name: fervid_atom!("div"),
                     attributes: vec![],
@@ -1637,7 +1822,9 @@ mod tests {
                 patch_hints: Default::default(),
                 span: DUMMY_SP,
                 codegen_node: None,
-            })],
+                namespace: Default::default(),
+                spans: None,
+            })]),
             span: DUMMY_SP,
         }
     }
@@ -1651,7 +1838,8 @@ mod tests {
                     Box::new(VueDirectives {
                         v_slot: Some(fervid_core::VSlotDirective {
                             slot_name: None,
-                            value: Some(Box::new(parse_slot_props(props))),
+                            value: vec![parse_slot_props(props)],
+                            spans: None,
                         }),
                         ..Default::default()
                     })
@@ -1664,25 +1852,30 @@ mod tests {
 
     fn transform_component_slot(slot_props: &str, child_expr: &str) -> (String, String) {
         let (_, slot_props, body) =
-            transform_component_slot_with_name(None, slot_props, child_expr);
+            transform_component_slot_with_name(None, &[slot_props], child_expr);
         (slot_props, body)
     }
 
     fn transform_component_slot_with_name(
         slot_name: Option<StrOrExpr>,
-        slot_props: &str,
+        slot_props: &[&str],
         child_expr: &str,
     ) -> (Option<String>, String, String) {
         let mut sfc_template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(ElementNode {
+            content: SfcTemplateContent::Inline(vec![Node::Element(ElementNode {
                 starting_tag: StartingTag {
                     tag_name: fervid_atom!("Comp"),
                     attributes: vec![],
                     directives: Some(Box::new(VueDirectives {
                         v_slot: Some(fervid_core::VSlotDirective {
                             slot_name,
-                            value: Some(Box::new(parse_slot_props(slot_props))),
+                            value: slot_props
+                                .iter()
+                                .map(|props| parse_slot_props(props))
+                                .collect(),
+                            spans: None,
                         }),
                         ..Default::default()
                     })),
@@ -1692,13 +1885,16 @@ mod tests {
                     template_scope: 0,
                     patch_flag: false,
                     span: DUMMY_SP,
+                    spans: None,
                 })],
                 template_scope: 0,
                 tag_type: ElementKind::Component,
                 patch_hints: Default::default(),
                 span: DUMMY_SP,
                 codegen_node: None,
-            })],
+                namespace: Default::default(),
+                spans: None,
+            })]),
             span: DUMMY_SP,
         };
 
@@ -1706,7 +1902,9 @@ mod tests {
         transform_and_record_template(&mut sfc_template, &mut ctx);
         assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
 
-        let Node::Element(component) = &sfc_template.roots[0] else {
+        let Node::Element(component) =
+            &sfc_template.content.as_inline().expect("inline template")[0]
+        else {
             panic!("Expected component root")
         };
         let directives = component
@@ -1722,18 +1920,13 @@ mod tests {
             StrOrExpr::Str(name) => name.value.to_string(),
             StrOrExpr::Expr(name) => to_str(name),
         });
-        let slot_props = directives
-            .v_slot
-            .as_ref()
-            .and_then(|v_slot| v_slot.value.as_ref())
-            .expect("component should retain slot props");
         let [Node::Interpolation(interpolation)] = component.children.as_slice() else {
             panic!("Expected one interpolation")
         };
 
         (
             slot_name,
-            to_str(slot_props.as_ref()),
+            slot.value.iter().map(to_str).collect::<Vec<_>>().join(","),
             to_str(&interpolation.value),
         )
     }
@@ -1765,8 +1958,9 @@ mod tests {
             .collect();
 
         SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(element)],
+            content: SfcTemplateContent::Inline(vec![Node::Element(element)]),
             span: DUMMY_SP,
         }
     }
@@ -1778,13 +1972,15 @@ mod tests {
         children: Vec<Node>,
     ) -> SfcTemplateBlock {
         SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(ElementNode {
+            content: SfcTemplateContent::Inline(vec![Node::Element(ElementNode {
                 starting_tag: StartingTag {
                     tag_name: fervid_atom!("div"),
                     attributes,
                     directives: Some(Box::new(VueDirectives {
                         v_for: Some(VForDirective {
+                            spans: None,
                             parse_result: Box::new(ForParseResult {
                                 source,
                                 value: pat("i"),
@@ -1807,7 +2003,9 @@ mod tests {
                 patch_hints: Default::default(),
                 span: DUMMY_SP,
                 codegen_node: None,
-            })],
+                namespace: Default::default(),
+                spans: None,
+            })]),
             span: DUMMY_SP,
         }
     }
@@ -1819,7 +2017,7 @@ mod tests {
                 tag_name: "h1".into(),
                 attributes: vec![],
                 directives: Some(Box::new(VueDirectives {
-                    v_if: Some(js("true")),
+                    v_if: Some(js_directive("true")),
                     ..Default::default()
                 })),
             },
@@ -1829,6 +2027,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 
@@ -1853,7 +2053,7 @@ mod tests {
                 tag_name: "h2".into(),
                 attributes: vec![],
                 directives: Some(Box::new(VueDirectives {
-                    v_else_if: Some(js("foo")),
+                    v_else_if: Some(js_directive("foo")),
                     ..Default::default()
                 })),
             },
@@ -1863,6 +2063,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 
@@ -1888,7 +2090,7 @@ mod tests {
                 tag_name: "h3".into(),
                 attributes: vec![],
                 directives: Some(Box::new(VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 })),
             },
@@ -1898,6 +2100,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 

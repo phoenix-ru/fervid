@@ -1,12 +1,12 @@
 use define_props_destructure::transform_destructured_props;
-use fervid_core::{BindingTypes, IntoIdent, SfcScriptBlock, TemplateGenerationMode, fervid_atom};
+use fervid_core::{BindingTypes, IntoIdent, TemplateGenerationMode, fervid_atom};
 use macros::VarDeclHelper;
 use swc_core::{
     common::{DUMMY_SP, Span},
     ecma::ast::{
         BindingIdent, CallExpr, Callee, Decl, Expr, ExprStmt, Function, FunctionBody, Ident,
-        IdentName, KeyValuePatProp, KeyValueProp, ModuleDecl, ModuleItem, ObjectPat, ObjectPatProp,
-        Param, Pat, Prop, PropName, PropOrSpread, Stmt, VarDeclKind,
+        IdentName, KeyValuePatProp, KeyValueProp, Module, ModuleDecl, ModuleItem, ObjectPat,
+        ObjectPatProp, Param, Pat, Prop, PropName, PropOrSpread, Stmt, VarDeclKind,
     },
 };
 
@@ -53,10 +53,10 @@ pub struct TransformScriptSetupResult {
 /// Transforms the `<script setup>` block and records its bindings
 pub fn transform_and_record_script_setup(
     ctx: &mut TransformSfcContext,
-    script_setup: SfcScriptBlock,
+    script_setup: Module,
     errors: &mut Vec<TransformError>,
 ) -> TransformScriptSetupResult {
-    let span = script_setup.content.span;
+    let span = script_setup.span;
 
     let mut module_items = Vec::<ModuleItem>::new();
     let mut sfc_object_helper = SfcExportedObjectHelper::default();
@@ -64,7 +64,7 @@ pub fn transform_and_record_script_setup(
     let mut setup_body_stmts = Vec::<Stmt>::new();
 
     // Detect `await` usage
-    for module_item in script_setup.content.body.iter() {
+    for module_item in script_setup.body.iter() {
         if sfc_object_helper.is_async_setup {
             break;
         }
@@ -73,7 +73,7 @@ pub fn transform_and_record_script_setup(
     }
 
     // Go over the whole script setup: process all the statements and declarations
-    for module_item in script_setup.content.body {
+    for module_item in script_setup.body {
         let stmt = match module_item {
             ModuleItem::ModuleDecl(ref decl) => {
                 // Disallow non-type exports
@@ -454,16 +454,16 @@ mod tests {
         span,
         test_utils::parser::*,
     };
-    use fervid_core::{BindingTypes, SfcScriptBlock, fervid_atom};
+    use fervid_core::{BindingTypes, fervid_atom};
     use swc_core::common::{BytePos, DUMMY_SP, Span};
 
-    use super::transform_and_record_script_setup;
+    use super::{Module, transform_and_record_script_setup};
 
-    fn analyze_bindings(mut script_setup: SfcScriptBlock) -> Vec<SetupBinding> {
+    fn analyze_bindings(mut script_setup: Module) -> Vec<SetupBinding> {
         let mut ctx = TransformSfcContext::anonymous();
         let mut errors = Vec::new();
         process_imports(
-            &mut script_setup.content,
+            &mut script_setup,
             &mut ctx.bindings_helper,
             true,
             &mut errors,
@@ -478,12 +478,7 @@ mod tests {
             .expect("analyze_js expects the input to be parseable")
             .0;
 
-        analyze_bindings(SfcScriptBlock {
-            content: Box::new(parsed),
-            lang: fervid_core::SfcScriptLang::Es,
-            is_setup: true,
-            span: DUMMY_SP,
-        })
+        analyze_bindings(parsed)
     }
 
     fn analyze_ts_bindings(input: &str) -> Vec<SetupBinding> {
@@ -491,12 +486,7 @@ mod tests {
             .expect("analyze_ts expects the input to be parseable")
             .0;
 
-        analyze_bindings(SfcScriptBlock {
-            content: Box::new(parsed),
-            lang: fervid_core::SfcScriptLang::Typescript,
-            is_setup: true,
-            span: DUMMY_SP,
-        })
+        analyze_bindings(parsed)
     }
 
     macro_rules! test_js_and_ts {
@@ -968,16 +958,9 @@ mod tests {
                     .expect("analyze_js expects the input to be parseable")
                     .0;
 
-                let script_setup = SfcScriptBlock {
-                    content: Box::new(parsed),
-                    lang: fervid_core::SfcScriptLang::Typescript,
-                    is_setup: true,
-                    span: DUMMY_SP,
-                };
-
                 let mut ctx = TransformSfcContext::anonymous();
                 let mut errors = Vec::new();
-                transform_and_record_script_setup(&mut ctx, script_setup, &mut errors);
+                transform_and_record_script_setup(&mut ctx, parsed, &mut errors);
 
                 if $should_error {
                     let error = errors.first().expect("Should have error");

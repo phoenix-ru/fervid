@@ -21,6 +21,7 @@ pub fn parse_v_for(
     raw: &str,
     span: Span,
     comments: &SingleThreadedComments,
+    errors: &mut Vec<ParseError>,
 ) -> Result<ForParseResult, ParseError> {
     let lexer = Lexer::new(
         Syntax::Typescript(Default::default()),
@@ -28,27 +29,15 @@ pub fn parse_v_for(
         StringInput::new(raw, span.lo, span.hi),
         Some(comments),
     );
-    finish(&mut Parser::new_from(lexer), raw, span)
-}
+    let mut parser = Parser::new_from(lexer);
 
-fn finish<I: Tokens<TokenAndSpan>>(
-    p: &mut Parser<I>,
-    raw: &str,
-    span: Span,
-) -> Result<ForParseResult, ParseError> {
-    let result = parse_body(p, raw, span).and_then(|result| {
-        // Errors recovered by SWC are not accepted. This applies to cases like:
-        // `/foo/gg` which has a duplicate RegEx flag. We require here that syntax is correct.
-        if let Some(error) = p.take_errors().into_iter().next() {
-            Err(ParseError::from(error))
-        } else {
-            Ok(result)
-        }
-    });
-    result.map_err(|failure| ParseError {
-        span: failure.span,
-        kind: failure.kind,
-    })
+    let parsed = parse_body(&mut parser, raw, span);
+
+    // Take errors regardless of the result.
+    // This takes recovered errors like `/foo/gg`, which has a duplicate RegEx flag.
+    errors.extend(parser.take_errors().into_iter().map(From::from));
+
+    parsed
 }
 
 fn parse_body<I: Tokens<TokenAndSpan>>(
@@ -74,7 +63,7 @@ fn parse_body<I: Tokens<TokenAndSpan>>(
             }
             aliases.push(None);
         } else {
-            aliases.push(Some(parse_alias(p, parenthesized)?));
+            aliases.push(Some(parse_binding_param(p, parenthesized)?));
         }
 
         if p.input().cur() != &Token::Comma {
@@ -111,10 +100,10 @@ fn parse_body<I: Tokens<TokenAndSpan>>(
                     ident.id.sym == "of" && ident.type_ann.is_none() && !ident.id.optional
                 });
             if last_is_plain_of {
-                return Err(ParseError {
-                    span: comma,
-                    kind: ParseErrorKind::VForUnexpectedCommaBeforeOf,
-                });
+                return Err(ParseError::new(
+                    ParseErrorKind::VForUnexpectedCommaBeforeOf,
+                    comma,
+                ));
             }
         }
     }
@@ -151,7 +140,7 @@ fn parse_body<I: Tokens<TokenAndSpan>>(
     // Parse source as Expr
     let source = p.allow_in_expr(|p| p.parse_expr())?;
     if *p.input().cur() != Token::Eof {
-        return Err(fail(p, ParseErrorKind::VForUnexpectedTokensAfterSource));
+        return Err(fail(p, ParseErrorKind::UnexpectedTrailingTokens));
     }
 
     let mut aliases = aliases.into_iter();
@@ -169,9 +158,10 @@ fn parse_body<I: Tokens<TokenAndSpan>>(
     })
 }
 
-fn parse_alias<I: Tokens<TokenAndSpan>>(
+/// This functions's goal is to parse `Pat` to later be used in function params
+fn parse_binding_param<I: Tokens<TokenAndSpan>>(
     p: &mut Parser<I>,
-    parenthesized: bool,
+    allow_in: bool,
 ) -> Result<Box<Pat>, ParseError> {
     let start = p.cur_pos();
     let rest = p.input_mut().eat(&Token::DotDotDot);
@@ -185,10 +175,10 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
             Pat::Ident(ident) => ident.id.optional = true,
             Pat::Array(array) => array.optional = true,
             Pat::Object(object) => object.optional = true,
-            _ => return Err(fail(p, ParseErrorKind::VForInvalidOptionalAlias)),
+            _ => return Err(fail(p, ParseErrorKind::InvalidOptionalAlias)),
         }
         if rest {
-            return Err(fail(p, ParseErrorKind::VForRestAliasCannotBeOptional));
+            return Err(fail(p, ParseErrorKind::RestAliasCannotBeOptional));
         }
     }
 
@@ -213,16 +203,16 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
                 object.type_ann = type_ann;
                 object.span.hi = end;
             }
-            _ => return Err(fail(p, ParseErrorKind::VForExpectedBindingPattern)),
+            _ => return Err(fail(p, ParseErrorKind::ExpectedBindingPattern)),
         }
     }
 
     if p.input_mut().eat(&Token::AssignOp(AssignOp::Assign)) {
         if rest {
-            return Err(fail(p, ParseErrorKind::VForRestAliasCannotHaveDefault));
+            return Err(fail(p, ParseErrorKind::RestAliasCannotHaveDefault));
         }
         if optional {
-            return Err(fail(p, ParseErrorKind::VForOptionalAliasCannotHaveDefault));
+            return Err(fail(p, ParseErrorKind::OptionalAliasCannotHaveDefault));
         }
         // Guide SWC parser about whether `in` should be consumed during parsing of assignment
         // expression, or not. We use the heuristic of alias being parenthesized - if it is,
@@ -234,7 +224,7 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
 
         // (value = key in object) in rows
         //  └────── alias ───────┘    └source
-        let right = if parenthesized {
+        let right = if allow_in {
             p.allow_in_expr(parse_assignment_expr)?
         } else {
             p.disallow_in_expr(parse_assignment_expr)?
@@ -244,10 +234,6 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
             left: Box::new(pattern),
             right,
         });
-    }
-    // Stop on recovered alias errors before doing unrelated source work
-    if let Some(error) = p.take_errors().into_iter().next() {
-        return Err(ParseError::from(error));
     }
     Ok(Box::new(pattern))
 }
@@ -280,10 +266,7 @@ fn expect<I: Tokens<TokenAndSpan>>(
 }
 
 fn fail<I: Tokens<TokenAndSpan>>(p: &Parser<I>, kind: ParseErrorKind) -> ParseError {
-    ParseError {
-        span: p.input().cur_span(),
-        kind,
-    }
+    ParseError::new(kind, p.input().cur_span())
 }
 
 #[cfg(test)]
@@ -560,6 +543,7 @@ mod tests {
                 input,
                 Span::new(BytePos(offset), BytePos(offset + input.len() as u32)),
                 &Default::default(),
+                &mut vec![],
             )
             .unwrap_or_else(|error| panic!("failed {input:?}: {error:?}"));
             let slice =
@@ -618,6 +602,7 @@ mod tests {
                 raw,
                 Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
                 &comments,
+                &mut vec![],
             )
             .expect_err("missing delimiter");
             assert_eq!(error.kind, ParseErrorKind::VForExpectedDelimiter, "{raw}");
@@ -687,6 +672,7 @@ mod tests {
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &comments,
+            &mut vec![],
         )
         .expect("valid comments");
         assert!(parsed.key.is_none());
@@ -701,6 +687,7 @@ mod tests {
             &raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut vec![],
         )
         .expect_err("bad default");
         assert!(matches!(error.kind, ParseErrorKind::EcmaSyntaxError(_)))
@@ -731,7 +718,8 @@ mod tests {
                 parse_v_for(
                     raw,
                     Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
-                    &comments
+                    &comments,
+                    &mut vec![],
                 )
                 .is_err(),
                 "accepted {raw:?}"
@@ -785,14 +773,22 @@ mod tests {
                 .any(|error| matches!(error.kind(), SyntaxError::NonLastRestParam))
         );
 
-        let error = parse_v_for(
+        let mut errors = Vec::new();
+        let parsed = parse_v_for(
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut errors,
         )
-        .expect_err("recovered alias error invalidates result");
+        .expect("complete alias and source are retained with a diagnostic");
+        assert!(parsed.value.is_object());
         assert_eq!(
-            error.kind,
+            parsed.source.as_ident().expect("source identifier").sym,
+            "rows"
+        );
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].kind,
             ParseErrorKind::EcmaSyntaxError(Box::new(SyntaxError::NonLastRestParam))
         );
     }
@@ -822,14 +818,18 @@ mod tests {
         );
 
         let raw = "item in /x/gg";
-        let error = parse_v_for(
+        let mut errors = Vec::new();
+        let parsed = parse_v_for(
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut errors,
         )
-        .expect_err("EOF alone does not make a recovered expression valid");
+        .expect("complete source expression is retained with a diagnostic");
+        assert!(parsed.source.is_lit());
+        assert_eq!(errors.len(), 1);
         assert_eq!(
-            error.kind,
+            errors[0].kind,
             ParseErrorKind::EcmaSyntaxError(Box::new(SyntaxError::DuplicatedRegExpFlags('g'))),
         );
     }
@@ -850,6 +850,7 @@ mod tests {
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut vec![],
         )
         .expect_err("fatal alias error");
         assert!(matches!(error.kind, ParseErrorKind::EcmaSyntaxError(_)))
@@ -862,6 +863,7 @@ mod tests {
             raw,
             Span::new(BytePos(137), BytePos(137 + raw.len() as u32)),
             &Default::default(),
+            &mut vec![],
         )
         .expect("valid TypeScript");
         let default = default_expression(&parsed.value);
@@ -913,6 +915,7 @@ mod tests {
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut vec![],
         )
         .expect("comment contents must not become delimiters");
         assert!(parsed.key.is_none());
@@ -925,6 +928,7 @@ mod tests {
                 raw,
                 Span::new(BytePos(offset), BytePos(offset + raw.len() as u32)),
                 &Default::default(),
+                &mut vec![],
             )
             .expect_err("stray comma before apparent delimiter");
             let comma = offset + raw.find(',').expect("comma in input") as u32;

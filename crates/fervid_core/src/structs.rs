@@ -1,7 +1,7 @@
 use swc_core::{
     common::{DUMMY_SP, Span, Spanned},
     ecma::{
-        ast::{Expr, Ident, Lit, Pat, Str},
+        ast::{ArrowFunctionBody, Expr, Ident, Lit, Pat, Str},
         atoms::Atom,
     },
 };
@@ -98,6 +98,39 @@ pub struct ElementNode {
     pub patch_hints: PatchHints,
     pub span: Span,
     pub codegen_node: Option<Box<ElementCodegenNode>>,
+    /// The element namespace.
+    /// Defaults to HTML and should normally be HTML for most elements.
+    pub namespace: Namespace,
+    /// Spans of the element. `None` for synthetic nodes.
+    pub spans: Option<ElementSpans>,
+}
+
+/// Element namespace resolved during parsing (design doc section 7).
+/// Determined per element from parent namespace, parent tag, finalized
+/// static attributes and the child tag, not one inherited XML flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Namespace {
+    #[default]
+    Html,
+    Svg,
+    MathMl,
+}
+
+/// Spans of an element for its start and end tags
+#[derive(Debug, Clone, Copy)]
+pub struct ElementSpans {
+    /// Goes from the start tag's `<` till its `>`
+    pub open: Span,
+
+    /// The start tag name itself
+    pub name: Span,
+
+    /// Goes from the end tag's `<` till its `>`.
+    /// None for self-closing, void or when end tag is missing
+    pub close: Option<Span>,
+
+    /// Name of the close tag
+    pub close_name: Option<Span>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -132,6 +165,8 @@ impl ElementNode {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Namespace::default(),
+            spans: None,
         }
     }
 }
@@ -193,7 +228,24 @@ pub struct Interpolation {
     pub value: Box<Expr>,
     pub template_scope: u32,
     pub patch_flag: bool,
+    /// Raw inner content between the delimiters.
+    /// TODO: Retire in favor of spans
     pub span: Span,
+    /// Optional located syntax: outer delimiters, raw inner and trimmed
+    /// expression ranges.
+    /// Use `None` for synthetic interpolations.
+    pub spans: Option<InterpolationSpans>,
+}
+
+/// Spans of the interpolation
+#[derive(Debug, Clone, Copy)]
+pub struct InterpolationSpans {
+    /// Delimiters included: `{{ ... }}`
+    pub outer: Span,
+    /// Exact content between the delimiters
+    pub raw: Span,
+    /// `raw` trimmed of JS whitespace
+    pub trimmed: Span,
 }
 
 /// Starting tag represents [`ElementNode`]'s tag name and attributes
@@ -440,19 +492,34 @@ pub type PatchFlagsSet = flagset::FlagSet<PatchFlags>;
 #[derive(Clone, Debug, Default)]
 pub struct VueDirectives {
     pub custom: Vec<VCustomDirective>,
-    pub v_cloak: Option<()>,
-    pub v_else: Option<()>,
-    pub v_else_if: Option<Box<Expr>>,
+    pub v_cloak: Option<NameOnlyDirective>,
+    pub v_else: Option<NameOnlyDirective>,
+    pub v_else_if: Option<SimpleDirective>,
     pub v_for: Option<VForDirective>,
-    pub v_html: Option<Box<Expr>>,
-    pub v_if: Option<Box<Expr>>,
-    pub v_memo: Option<Box<Expr>>,
+    pub v_html: Option<SimpleDirective>,
+    pub v_if: Option<SimpleDirective>,
+    pub v_memo: Option<SimpleDirective>,
     pub v_model: Vec<VModelDirective>,
-    pub v_once: Option<()>,
-    pub v_pre: Option<()>,
-    pub v_show: Option<Box<Expr>>,
+    pub v_once: Option<NameOnlyDirective>,
+    pub v_pre: Option<NameOnlyDirective>,
+    pub v_show: Option<SimpleDirective>,
     pub v_slot: Option<VSlotDirective>,
-    pub v_text: Option<Box<Expr>>,
+    pub v_text: Option<SimpleDirective>,
+}
+
+/// A directive that requires one expression, such as `v-html` or `v-if`
+#[derive(Clone, Debug)]
+pub struct SimpleDirective {
+    pub value: Box<Expr>,
+    pub spans: Option<Box<SimpleDirectiveSpans>>,
+}
+
+/// A directive that is name-only, such as `v-else`, `v-cloak`, `v-once`, `v-pre`.
+/// This can also be called "marker" directive.
+#[derive(Clone, Debug)]
+pub struct NameOnlyDirective {
+    /// Full directive name (e.g. `v-else`)
+    pub name_span: Span,
 }
 
 /// `v-for`
@@ -461,6 +528,7 @@ pub struct VForDirective {
     pub parse_result: Box<ForParseResult>,
     pub patch_flags: PatchFlagsSet,
     pub span: Span,
+    pub spans: Option<Box<SimpleDirectiveSpans>>,
 }
 
 #[derive(Clone, Debug)]
@@ -487,11 +555,14 @@ pub struct VOnDirective {
     /// What event to listen to. If None, it is equivalent to `v-on="..."`.
     pub event: Option<StrOrExpr>,
     /// What is the handler to use. If None, `modifiers` must not be empty.
-    pub handler: Option<Box<Expr>>,
+    /// The parser enforces `Expr` for argumentless `v-on`.
+    pub handler: Option<ArrowFunctionBody>,
     /// A list of modifiers after the dot, e.g. `stop` and `prevent` in `@click.stop.prevent="handleClick"`
     pub modifiers: Vec<FervidAtom>,
     /// Byte location in source
     pub span: Span,
+    /// Spans of the directive
+    pub spans: Option<Box<DirectiveSpans>>,
 }
 
 /// `v-bind` and its shorthand `:`
@@ -508,9 +579,67 @@ pub struct VBindDirective {
     /// .attr modifier
     pub is_attr: bool,
     /// Byte location in source
-    pub span: Span, // TODO Add constant type attribute to allow hoisting
+    pub span: Span,
     /// Value constant type
     pub const_type: ConstantTypes,
+    /// Spans of the directive
+    pub spans: Option<Box<DirectiveSpans>>,
+}
+
+/// Full locations of a parsed directive.
+/// This primarily applies to directives which support arguments, modifiers,
+/// shorthands. For other directives (like v-for) use [SimpleDirectiveSpans]
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectiveSpans {
+    /// Whole attribute: from the first name byte through the end of the value
+    pub whole: Span,
+    /// Full directive name (e.g. `@click.stop`, `v-bind:foo`)
+    pub name: Span,
+    /// Directive prefix syntax (e.g. `@`, `:`, `.`, `v-on`, `v-bind`)
+    pub prefix: Span,
+    /// Argument syntax/contents. `None` means no argument
+    pub argument: Option<DirectiveArgumentSpans>,
+    /// Modifier name ranges without their leading dots, in source order (e.g. `foo`, `bar`)
+    pub modifiers: Vec<Span>,
+    /// Value syntax/contents/trimmed. `None` means no value
+    pub value: Option<DirectiveValueSpans>,
+    /// Same-name shorthand (`:foo` without a value).
+    /// The value expression is camelized from the static argument.
+    pub shorthand_synthetic: bool,
+}
+
+/// Simplified locations of a parsed directive.
+/// This is a smaller version of [DirectiveSpans] tailored to directives
+/// which do not have argument, modifiers or shorthands (e.g. v-for, v-html, and others).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimpleDirectiveSpans {
+    /// Whole attribute: from the first name byte through the end of the value
+    pub whole: Span,
+    /// Full directive name (e.g. `v-for`)
+    pub name: Span,
+    /// Value syntax/contents/trimmed. `None` means no value
+    pub value: Option<DirectiveValueSpans>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectiveArgumentSpans {
+    /// `[expr]` with brackets for dynamic arguments; equals `content`
+    /// for static arguments
+    pub outer: Span,
+    /// Argument text between the brackets, or the full static argument
+    pub content: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectiveValueSpans {
+    /// Value syntax. Quoted values include both quotes, unquoted values
+    /// equal the content range
+    pub syntax: Span,
+    /// Raw inner content. Entities and spaces preserved
+    pub content: Span,
+    /// `content` trimmed of JS whitespace, incl. decoded whitespace.
+    /// Empty when content is blank
+    pub trimmed: Span,
 }
 
 /// `v-model`
@@ -525,6 +654,8 @@ pub struct VModelDirective {
     /// `lazy` and `trim` in `v-model.lazy.trim`
     pub modifiers: Vec<FervidAtom>,
     pub span: Span,
+    /// Byte locations of directive syntax, when available
+    pub spans: Option<Box<DirectiveSpans>>,
 }
 
 /// `v-slot`
@@ -532,7 +663,9 @@ pub struct VModelDirective {
 pub struct VSlotDirective {
     pub slot_name: Option<StrOrExpr>,
     /// What bindings are provided to slot children, e.g. `value` in `v-slot="{ value }"`
-    pub value: Option<Box<Pat>>,
+    pub value: Vec<Pat>,
+    /// Byte locations of directive syntax, when available
+    pub spans: Option<Box<DirectiveSpans>>,
 }
 
 /// A custom directive defined by a user.
@@ -548,6 +681,8 @@ pub struct VCustomDirective {
     pub value: Option<Box<Expr>>,
     /// Span of the whole directive
     pub span: Span,
+    /// Byte locations of directive syntax, when available
+    pub spans: Option<Box<DirectiveSpans>>,
 }
 
 /// The type of a binding (or identifier) which is used to show where this binding came from,
@@ -620,6 +755,7 @@ impl VBindDirective {
             is_attr: false,
             span: DUMMY_SP,
             const_type: ConstantTypes::NotConstant,
+            spans: None,
         }
     }
 }
@@ -627,6 +763,16 @@ impl VBindDirective {
 impl TemplateGenerationMode {
     pub fn is_inline(&self) -> bool {
         matches!(self, TemplateGenerationMode::Inline)
+    }
+}
+
+impl From<DirectiveSpans> for SimpleDirectiveSpans {
+    fn from(value: DirectiveSpans) -> SimpleDirectiveSpans {
+        SimpleDirectiveSpans {
+            whole: value.whole,
+            name: value.name,
+            value: value.value,
+        }
     }
 }
 

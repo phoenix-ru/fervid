@@ -194,6 +194,7 @@ fn transform_element_asset_urls(
         let import_expr = get_import_expression(path, hash, *span, imports);
 
         *attr = AttributeOrBinding::VBind(VBindDirective {
+            spans: None,
             argument: Some(StrOrExpr::Str(StaticStr {
                 span: *span,
                 value: name.to_owned(),
@@ -519,6 +520,7 @@ fn transform_element_srcset(
         };
 
         *attr = AttributeOrBinding::VBind(VBindDirective {
+            spans: None,
             argument: Some(StrOrExpr::Str(StaticStr {
                 span: *span,
                 value: name.to_owned(),
@@ -558,7 +560,7 @@ fn parse_image_candidates(value: &str) -> Option<Vec<ImageCandidate>> {
             Some((url_part, rest)) => (
                 url_part.to_owned(),
                 // `splitn` always yields a first token; the rest is dropped
-                Some(rest.splitn(2, ' ').next().unwrap_or_default().to_owned()),
+                Some(rest.split(' ').next().unwrap_or_default().to_owned()),
             ),
             None => (collapsed.into_owned(), None),
         };
@@ -697,15 +699,15 @@ fn merge_data_url_candidates(candidates: &mut Vec<ImageCandidate>) {
     let split_parts = std::mem::take(candidates);
     let mut parts = split_parts.into_iter();
     while let Some(part) = parts.next() {
-        if is_data_url_str(&part.url) {
-            if let Some(mut next) = parts.next() {
-                let mut combined = part.url;
-                combined.push(',');
-                combined.push_str(&next.url);
-                next.url = combined;
-                candidates.push(next);
-                continue;
-            }
+        if is_data_url_str(&part.url)
+            && let Some(mut next) = parts.next()
+        {
+            let mut combined = part.url;
+            combined.push(',');
+            combined.push_str(&next.url);
+            next.url = combined;
+            candidates.push(next);
+            continue;
         }
         candidates.push(part);
     }
@@ -968,8 +970,10 @@ mod tests {
     // stay in-document fragment references even with `includeAbsolute`
     #[test]
     fn hash_fragment_refs_stay_untouched() {
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.include_absolute = true;
+        let options = TransformAssetUrlsConfigOptions {
+            include_absolute: true,
+            ..Default::default()
+        };
 
         for (tag, name, value) in [
             ("img", "src", "#"),
@@ -1014,8 +1018,10 @@ mod tests {
     // attribute and next to a real relative import candidate in the same srcset
     #[test]
     fn uppercase_data_url_is_not_imported() {
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.include_absolute = true;
+        let options = TransformAssetUrlsConfigOptions {
+            include_absolute: true,
+            ..Default::default()
+        };
 
         let mut element = regular_attr_element("img", "src", "DATA:image/png;base64,i");
         let mut errors = vec![];
@@ -1086,8 +1092,10 @@ mod tests {
     fn transform_srcset_w_base_rewrites_relative_urls_without_imports() {
         // <img srcset="/logo.png, ./logo.png 2x"/>
         let mut element = srcset_element("/logo.png, ./logo.png 2x");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.base = Some("/foo".into());
+        let options = TransformAssetUrlsConfigOptions {
+            base: Some("/foo".into()),
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1106,8 +1114,10 @@ mod tests {
     fn transform_srcset_w_include_absolute_processes_absolute_urls() {
         // <img srcset="/logo.png, ./logo.png 2x"/>
         let mut element = srcset_element("/logo.png, ./logo.png 2x");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.include_absolute = true;
+        let options = TransformAssetUrlsConfigOptions {
+            include_absolute: true,
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1186,8 +1196,10 @@ mod tests {
     #[test]
     fn srcset_w_relative_base_keeps_parent_segments() {
         let mut element = srcset_element("./logo.png");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.base = Some("../assets".into());
+        let options = TransformAssetUrlsConfigOptions {
+            base: Some("../assets".into()),
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1207,8 +1219,10 @@ mod tests {
     #[test]
     fn srcset_w_base_empty_relative_result_keeps_trailing_slash() {
         let mut element = srcset_element("../logo.png 2x, ../");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.base = Some("assets".into());
+        let options = TransformAssetUrlsConfigOptions {
+            base: Some("assets".into()),
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1227,8 +1241,10 @@ mod tests {
     #[test]
     fn srcset_w_base_preserves_trailing_separator() {
         let mut element = srcset_element("./sub/");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.base = Some("/foo/".into());
+        let options = TransformAssetUrlsConfigOptions {
+            base: Some("/foo/".into()),
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1247,8 +1263,10 @@ mod tests {
     #[test]
     fn srcset_w_base_and_import_candidate_mixes_literal_and_import() {
         let mut element = srcset_element("./a.png 2x, @/b.png");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.base = Some("/foo".into());
+        let options = TransformAssetUrlsConfigOptions {
+            base: Some("/foo".into()),
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1271,8 +1289,10 @@ mod tests {
     #[test]
     fn srcset_w_base_keeps_leading_empty_candidate() {
         let mut element = srcset_element(", ./a.png");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.base = Some("/foo".into());
+        let options = TransformAssetUrlsConfigOptions {
+            base: Some("/foo".into()),
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1307,8 +1327,10 @@ mod tests {
     #[test]
     fn srcset_w_base_empty_candidate_mixes_with_import() {
         let mut element = srcset_element(", ./a.png, @/b.png");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.base = Some("/foo".into());
+        let options = TransformAssetUrlsConfigOptions {
+            base: Some("/foo".into()),
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1328,8 +1350,10 @@ mod tests {
     #[test]
     fn srcset_w_empty_base_option_still_transforms_imports() {
         let mut element = srcset_element("./logo.png 2x");
-        let mut options = TransformAssetUrlsConfigOptions::default();
-        options.base = Some(String::new());
+        let options = TransformAssetUrlsConfigOptions {
+            base: Some(String::new()),
+            ..Default::default()
+        };
 
         let mut imports = vec![];
         transform_element_srcset(&mut element, &options, &mut imports);
@@ -1345,7 +1369,7 @@ mod tests {
     /// candidates, to pin the actual attribute value representation.
     fn srcset_candidates_from_template(source: &str) -> Vec<ImageCandidate> {
         let mut parse_errors = vec![];
-        let sfc = fervid_parser::SfcParser::new(
+        let sfc = fervid_parser::SwcHtmlSfcParser::new(
             &format!("<template>{source}</template>"),
             &mut parse_errors,
         )
@@ -1355,7 +1379,9 @@ mod tests {
 
         let template = sfc.template.expect("template must exist");
         let element = template
-            .roots
+            .content
+            .as_inline()
+            .expect("inline template")
             .iter()
             .find_map(|node| match node {
                 fervid_core::Node::Element(element) => Some(element),

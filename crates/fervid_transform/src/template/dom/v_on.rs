@@ -289,7 +289,10 @@ mod tests {
     use fervid_core::{
         ExpressionPropNameNode, Node, Property, StrOrExpr, VOnDirective, fervid_atom,
     };
-    use swc_core::{common::DUMMY_SP, ecma::ast::PropName};
+    use swc_core::{
+        common::DUMMY_SP,
+        ecma::ast::{ArrowFunctionBody, PropName},
+    };
 
     use crate::{
         TransformSfcContext,
@@ -311,8 +314,9 @@ mod tests {
         let state = TransformNodeState::default();
 
         let mut directive = VOnDirective {
+            spans: None,
             event: Some(event),
-            handler: Some(js("handler")),
+            handler: Some(ArrowFunctionBody::Expr(js("handler"))),
             modifiers: modifiers
                 .iter()
                 .map(|modifier| (*modifier).into())

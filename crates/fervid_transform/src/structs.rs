@@ -1,6 +1,6 @@
 //! Exports data structs used by the crate
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use fervid_core::{
     BindingTypes, ComponentBinding, CustomDirectiveBinding, FervidAtom, SfcCustomBlock,
@@ -27,7 +27,8 @@ use crate::{
 /// Context object. Grows over time
 pub struct TransformSfcContext {
     pub filename: String,
-    /// Self name, inferred lazily from the filename when absent
+    /// Name of the component which SFC compiles to.
+    /// When None, gets lazily evaluated the first time it's used, computed from filename
     pub self_name: Option<String>,
     // pub is_prod: bool, // This is a part of BindingsHelper
     /// Enable/disable the props destructure, or error when usage is encountered
@@ -65,7 +66,7 @@ pub enum PropsDestructureConfig {
 pub enum TransformAssetUrlsConfig {
     #[default]
     EnabledDefault,
-    EnabledOptions(Rc<TransformAssetUrlsConfigOptions>),
+    EnabledOptions(Arc<TransformAssetUrlsConfigOptions>),
     Disabled,
 }
 
@@ -278,6 +279,7 @@ pub struct TransformScriptsResult {
 pub struct TransformSfcOptions<'s> {
     pub is_prod: bool,
     pub is_ce: bool,
+    pub inline_template: bool,
     pub props_destructure: PropsDestructureConfig,
     pub scope_id: &'s str,
     pub filename: &'s str,

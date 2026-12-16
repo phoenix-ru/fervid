@@ -7,7 +7,7 @@ use fervid_core::{
 use swc_core::common::DUMMY_SP;
 
 use crate::CodegenContext;
-use crate::test_utils::{js, pat, to_str};
+use crate::test_utils::{NAME_ONLY_DIRECTIVE, js, js_directive, pat, to_str};
 
 #[test]
 fn it_generates_cache_expressions() {
@@ -89,8 +89,9 @@ fn it_generates_v_for_dynamic_slots() {
 
 fn transform_and_generate_slots(children: Vec<Node>) -> String {
     let mut template = SfcTemplateBlock {
+        content_span: DUMMY_SP,
         lang: "html".into(),
-        roots: vec![Node::Element(ElementNode {
+        content: fervid_core::SfcTemplateContent::Inline(vec![Node::Element(ElementNode {
             starting_tag: StartingTag {
                 tag_name: "Comp".into(),
                 attributes: vec![],
@@ -102,13 +103,16 @@ fn transform_and_generate_slots(children: Vec<Node>) -> String {
             patch_hints: PatchHints::default(),
             span: DUMMY_SP,
             codegen_node: None,
-        })],
+            namespace: Default::default(),
+            spans: None,
+        })]),
         span: DUMMY_SP,
     };
     let descriptor = SfcDescriptor::default();
     let options = fervid_transform::TransformSfcOptions {
         is_prod: false,
         is_ce: false,
+        inline_template: false,
         props_destructure: Default::default(),
         scope_id: "",
         filename: "anonymous.vue",
@@ -121,7 +125,10 @@ fn transform_and_generate_slots(children: Vec<Node>) -> String {
     assert!(transform_ctx.errors.is_empty());
 
     let mut codegen_ctx = CodegenContext::default();
-    to_str(codegen_ctx.generate_node(&template.roots[0], true))
+    to_str(codegen_ctx.generate_node(
+        &template.content.as_inline().expect("inline template")[0],
+        true,
+    ))
 }
 
 fn slot(name: &str, text: &str, condition: Option<&str>) -> Node {
@@ -140,12 +147,13 @@ fn slot_with_condition(
             tag_name: "template".into(),
             attributes: vec![],
             directives: Some(Box::new(VueDirectives {
-                v_else: v_else.then_some(()),
-                v_else_if: v_else_if.map(js),
-                v_if: v_if.map(js),
+                v_else: v_else.then_some(NAME_ONLY_DIRECTIVE),
+                v_else_if: v_else_if.map(js_directive),
+                v_if: v_if.map(js_directive),
                 v_slot: Some(VSlotDirective {
                     slot_name: Some(name.into()),
-                    value: None,
+                    value: Vec::new(),
+                    spans: None,
                 }),
                 ..Default::default()
             })),
@@ -156,6 +164,8 @@ fn slot_with_condition(
         patch_hints: PatchHints::default(),
         span: DUMMY_SP,
         codegen_node: None,
+        namespace: Default::default(),
+        spans: None,
     })
 }
 
@@ -166,6 +176,7 @@ fn v_for_slot() -> Node {
             attributes: vec![],
             directives: Some(Box::new(VueDirectives {
                 v_for: Some(VForDirective {
+                    spans: None,
                     parse_result: Box::new(ForParseResult {
                         source: js("items"),
                         value: pat("item"),
@@ -180,7 +191,8 @@ fn v_for_slot() -> Node {
                 }),
                 v_slot: Some(VSlotDirective {
                     slot_name: Some(StrOrExpr::Expr(js("item.name"))),
-                    value: None,
+                    value: Vec::new(),
+                    spans: None,
                 }),
                 ..Default::default()
             })),
@@ -190,11 +202,14 @@ fn v_for_slot() -> Node {
             template_scope: 0,
             patch_flag: false,
             span: DUMMY_SP,
+            spans: None,
         })],
         template_scope: 0,
         tag_type: ElementKind::Template,
         patch_hints: PatchHints::default(),
         span: DUMMY_SP,
         codegen_node: None,
+        namespace: Default::default(),
+        spans: None,
     })
 }

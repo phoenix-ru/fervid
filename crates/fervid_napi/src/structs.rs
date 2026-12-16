@@ -1,7 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
-use fervid::FervidAtom;
-use fervid_transform::TransformAssetUrlsConfigOptions;
+use fervid::{FervidAtom, SfcParseOptions};
+use fervid_transform::{
+    PropsDestructureConfig, TransformAssetUrlsConfig, TransformAssetUrlsConfigOptions,
+};
 use fxhash::FxHashMap;
 use napi::{Either, bindgen_prelude::Object};
 use napi_derive::napi;
@@ -11,7 +13,58 @@ use swc_core::common::Spanned;
 #[napi(js_name = "Compiler")]
 #[derive(Clone)]
 pub struct FervidJsCompiler {
-    pub options: Arc<FervidJsCompilerOptions>,
+    pub(crate) settings: Arc<CompilerSettings>,
+}
+
+pub(crate) struct CompilerSettings {
+    pub options: FervidJsCompilerOptions,
+    pub parser_options: SfcParseOptions,
+    pub props_destructure: Option<PropsDestructureConfig>,
+    pub transform_asset_urls: TransformAssetUrlsConfig,
+}
+
+impl CompilerSettings {
+    pub fn new(options: FervidJsCompilerOptions) -> napi::Result<Self> {
+        let props_destructure = match options.props_destructure.as_ref() {
+            Some(Either::A(true)) => Some(PropsDestructureConfig::True),
+            Some(Either::A(false)) => Some(PropsDestructureConfig::False),
+            Some(Either::B(value)) if value == "error" => Some(PropsDestructureConfig::Error),
+            _ => None,
+        };
+        let transform_asset_urls = match options
+            .template
+            .as_ref()
+            .and_then(|template| template.transform_asset_urls.as_ref())
+        {
+            Some(Either::A(false)) => TransformAssetUrlsConfig::Disabled,
+            Some(Either::B(options)) => {
+                TransformAssetUrlsConfig::EnabledOptions(Arc::new(options.into()))
+            }
+            _ => TransformAssetUrlsConfig::EnabledDefault,
+        };
+        let mut parser_options = SfcParseOptions::default();
+        if let Some(parser) = &options.parser_options {
+            parser_options.ignore_empty =
+                parser.ignore_empty.unwrap_or(parser_options.ignore_empty);
+            if let Some((start, end)) = &parser.interpolation_delimiters {
+                if start.is_empty() || end.is_empty() {
+                    return Err(napi::Error::from_reason(
+                        "Interpolation delimiters must not be empty",
+                    ));
+                }
+                parser_options.interpolation_delimiters = (
+                    FervidAtom::from(start.as_str()),
+                    FervidAtom::from(end.as_str()),
+                );
+            }
+        }
+        Ok(Self {
+            options,
+            parser_options,
+            props_destructure,
+            transform_asset_urls,
+        })
+    }
 }
 
 /// Raw options passed from the Node.js side
@@ -48,10 +101,15 @@ pub struct FervidJsCompilerOptions {
     pub custom_element: Option<()>,
     // Ignored
     // pub compiler: Option<()>,
+    /// Enable, disable or error on props destructure
+    #[napi(ts_type = "boolean | 'error'")]
+    pub props_destructure: Option<Either<bool, String>>,
 
-    // Ignored, will be determined automatically based on `is_production` and `script` tags
-    // pub inline_template: Option<bool>,
-    pub diagnostics: Option<FervidJsCompilerOptionsDiagnostics>,
+    /// Options for the parser. Currently not all are exposed via NAPI
+    pub parser_options: Option<FervidJsCompilerParserOptions>,
+
+    /// Options for the compiler output
+    pub output_options: Option<FervidJsCompilerOutputOptions>,
 }
 
 #[napi(object)]
@@ -83,15 +141,24 @@ pub struct FervidJsCompilerOptionsStyle {
 
 #[napi(object)]
 #[derive(Clone)]
-pub struct FervidJsCompilerOptionsDiagnostics {
+pub struct FervidJsCompilerParserOptions {
+    /// Drop empty SFC blocks unless they carry `src`. Default: true
+    pub ignore_empty: Option<bool>,
+    /// Nonempty opening and closing interpolation delimiters. Defaults to `{{` and `}}`
+    pub interpolation_delimiters: Option<(String, String)>,
+}
+
+#[napi(object)]
+#[derive(Clone)]
+pub struct FervidJsCompilerOutputOptions {
     pub error_lines_columns: Option<bool>,
 }
 
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct FervidCompileOptions {
-    /// Scope ID for prefixing injected CSS variables
-    pub id: String,
+    /// Scope ID. When omitted, the compiler hashes the source
+    pub id: Option<String>,
 
     /// Filename is used for automatic component name inference and self-referential imports
     pub filename: String,
@@ -104,9 +171,8 @@ pub struct FervidCompileOptions {
     /// Generate a const instead of default export
     pub gen_default_as: Option<String>,
 
-    /// Enable, disable or error on props destructure
-    #[napi(ts_type = "boolean | 'error'")]
-    pub props_destructure: Option<Either<bool, String>>,
+    /// Inline the template in setup. Omit to use the production default
+    pub inline_template: Option<bool>,
 
     /// Whether setup bindings need to be serialized
     pub output_setup_bindings: Option<bool>,
@@ -153,7 +219,7 @@ pub struct SerializedError {
     pub hi: u32,
     pub message: String,
 
-    // Would be set to 0 unless diagnostics.error_lines_columns is enabled
+    // Would be set to 0 unless output_options.error_lines_columns is enabled
     pub start_line_number: u32,
     pub end_line_number: u32,
     pub start_column: u32,
@@ -274,15 +340,18 @@ impl From<fervid::CompileEmittedAsset> for CustomBlock {
 // Input De-Serialization
 //
 
-impl From<FervidTransformAssetUrlsOptions> for TransformAssetUrlsConfigOptions {
-    fn from(value: FervidTransformAssetUrlsOptions) -> TransformAssetUrlsConfigOptions {
-        let tags = if let Some(napi_tags) = value.tags {
+impl From<&FervidTransformAssetUrlsOptions> for TransformAssetUrlsConfigOptions {
+    fn from(value: &FervidTransformAssetUrlsOptions) -> TransformAssetUrlsConfigOptions {
+        let tags = if let Some(napi_tags) = &value.tags {
             let mut tags = FxHashMap::default();
 
-            for mut tag in napi_tags {
+            for (name, attributes) in napi_tags {
                 tags.insert(
-                    tag.0.into(),
-                    tag.1.drain(..).map(FervidAtom::from).collect(),
+                    name.as_str().into(),
+                    attributes
+                        .iter()
+                        .map(|attribute| FervidAtom::from(attribute.as_str()))
+                        .collect(),
                 );
             }
 
@@ -292,7 +361,7 @@ impl From<FervidTransformAssetUrlsOptions> for TransformAssetUrlsConfigOptions {
         };
 
         TransformAssetUrlsConfigOptions {
-            base: value.base,
+            base: value.base.clone(),
             include_absolute: value.include_absolute.unwrap_or_default(),
             tags,
         }

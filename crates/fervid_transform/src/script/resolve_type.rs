@@ -6,7 +6,7 @@ use std::{
     rc::Rc,
 };
 
-use fervid_core::{FervidAtom, IntoIdent, SfcScriptBlock, fervid_atom, wtf8_atom_to_atom};
+use fervid_core::{FervidAtom, IntoIdent, fervid_atom, wtf8_atom_to_atom};
 use flagset::FlagSet;
 use fxhash::{FxBuildHasher, FxHashMap as HashMap};
 use indexmap::IndexMap;
@@ -1483,21 +1483,13 @@ fn module_decl_to_scope(
     } else if let Some(TsNamespaceBody::TsModuleBlock(ref block)) = ts_module_decl.body {
         let scope = &mut *scope_container.borrow_mut();
 
-        // TODO Make `record_types` a bit more isomorphic (this would also reduce unnecessary clones)
-        // Coerce to SfcScriptBlock for ease of use
-        let span = block.span;
-        let mut virtual_sfc_block = SfcScriptBlock {
-            content: Box::new(Module {
-                span,
-                body: block.body.clone(),
-                shebang: None,
-            }),
-            lang: fervid_core::SfcScriptLang::Typescript,
-            is_setup: true,
-            span,
+        let mut module = Module {
+            span: block.span,
+            body: block.body.clone(),
+            shebang: None,
         };
 
-        record_types(ctx, Some(&mut virtual_sfc_block), None, scope, false);
+        record_types(ctx, Some(&mut module), None, scope, false);
     }
 
     scope_container
@@ -1505,8 +1497,8 @@ fn module_decl_to_scope(
 
 pub fn record_types(
     _ctx: &mut TransformSfcContext,
-    script_setup: Option<&mut SfcScriptBlock>,
-    script_options: Option<&mut SfcScriptBlock>,
+    script_setup: Option<&mut Module>,
+    script_options: Option<&mut Module>,
     scope: &mut TypeScope,
     as_global: bool,
 ) {
@@ -1526,15 +1518,11 @@ pub fn record_types(
     let mut scripts = (script_setup, script_options);
     let (mut setup_body, mut options_body, setup_offset) = match scripts {
         (None, None) => return,
-        (None, Some(ref mut o)) => (None, Some(&mut o.content.body), None),
-        (Some(ref mut s), None) => (Some(&mut s.content.body), None, Some(0)),
+        (None, Some(ref mut o)) => (None, Some(&mut o.body), None),
+        (Some(ref mut s), None) => (Some(&mut s.body), None, Some(0)),
         (Some(ref mut s), Some(ref mut o)) => {
-            let setup_offset = o.content.body.len();
-            (
-                Some(&mut s.content.body),
-                Some(&mut o.content.body),
-                Some(setup_offset),
-            )
+            let setup_offset = o.body.len();
+            (Some(&mut s.body), Some(&mut o.body), Some(setup_offset))
         }
     };
 
@@ -3222,6 +3210,16 @@ mod tests {
         );
 
         assert_eq!(resolved.raw_props.len(), 2);
+        // Infer runtime types as well as upstream optional flags
+        assert_eq!(resolved.props.len(), 2);
+        assert_eq!(
+            resolved.props.get(&wtf8_atom!("foo")),
+            Some(&FlagSet::from(Types::Number))
+        );
+        assert_eq!(
+            resolved.props.get(&wtf8_atom!("bar")),
+            Some(&FlagSet::from(Types::String))
+        );
         assert!(matches!(
             resolved.raw_props.get(&wtf8_atom!("foo")),
             Some(&ResolvedProp {
@@ -3253,6 +3251,16 @@ mod tests {
         );
 
         assert_eq!(resolved.raw_props.len(), 2);
+        // Infer runtime types as well as upstream optional flags
+        assert_eq!(resolved.props.len(), 2);
+        assert_eq!(
+            resolved.props.get(&wtf8_atom!("foo")),
+            Some(&FlagSet::from(Types::Number))
+        );
+        assert_eq!(
+            resolved.props.get(&wtf8_atom!("bar")),
+            Some(&FlagSet::from(Types::String))
+        );
         assert!(matches!(
             resolved.raw_props.get(&wtf8_atom!("foo")),
             Some(&ResolvedProp {
@@ -4169,11 +4177,12 @@ mod tests {
         let span = script_setup_content.span;
         let mut sfc_descriptor = SfcDescriptor {
             template: None,
-            script_legacy: None,
-            script_setup: Some(SfcScriptBlock {
-                content: Box::new(script_setup_content),
+            script_options: None,
+            script_setup: Some(fervid_core::SfcScriptBlock {
+                content: fervid_core::SfcScriptContent::Inline(Box::new(script_setup_content)),
                 lang: fervid_core::SfcScriptLang::Typescript,
                 is_setup: true,
+                content_span: span,
                 span,
             }),
             styles: vec![],
@@ -4185,6 +4194,7 @@ mod tests {
             &crate::TransformSfcOptions {
                 is_prod: true,
                 is_ce: false,
+                inline_template: false,
                 props_destructure: crate::PropsDestructureConfig::default(),
                 scope_id: "test",
                 filename: "./Test.vue",
@@ -4197,7 +4207,7 @@ mod tests {
         let mut errors = vec![];
         if let Some(ref mut script_setup) = sfc_descriptor.script_setup {
             process_imports(
-                &mut script_setup.content,
+                script_setup.content.as_inline_mut().expect("inline script"),
                 &mut ctx.bindings_helper,
                 true,
                 &mut errors,
@@ -4212,8 +4222,14 @@ mod tests {
 
             record_types(
                 &mut ctx,
-                sfc_descriptor.script_setup.as_mut(),
-                sfc_descriptor.script_legacy.as_mut(),
+                sfc_descriptor
+                    .script_setup
+                    .as_mut()
+                    .and_then(|block| block.content.as_inline_mut().map(Box::as_mut)),
+                sfc_descriptor
+                    .script_options
+                    .as_mut()
+                    .and_then(|block| block.content.as_inline_mut().map(Box::as_mut)),
                 &mut scope,
                 false,
             );
@@ -4226,6 +4242,8 @@ mod tests {
         // Target is the type param of `defineProps`
         let target: &mut Box<TsType> = script_setup
             .content
+            .as_inline_mut()
+            .expect("inline script")
             .body
             .iter_mut()
             .find_map(|module_item| {

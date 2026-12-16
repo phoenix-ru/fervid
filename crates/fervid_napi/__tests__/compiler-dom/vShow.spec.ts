@@ -12,8 +12,8 @@ describe('compiler: v-show transform', () => {
     expect(code).toMatchSnapshot()
   })
   test('should raise error if has no expression', () => {
-    expect(compileTemplate(`<div v-show/>`).errors).toEqual(
-      expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('DirectiveSyntax') })]),
-    )
+    const { code, errors } = compileTemplate(`<div v-show/>`)
+    expect(errors).toMatchObject([{ message: expect.stringContaining('DirectiveMissingValue') }])
+    expect(code).toBe('')
   })
 })

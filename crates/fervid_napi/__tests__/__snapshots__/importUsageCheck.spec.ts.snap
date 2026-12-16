@@ -12,7 +12,7 @@ export default _defineComponent({
             _createCommentVNode(" {{ b<Bar>() }} "),
             _createTextVNode(" " + _toDisplayString(($setup.b as Bar)()) + " " + _toDisplayString($setup.Baz) + " ", 1),
             _createVNode(_component_Comp, null, {
-                default: _withCtx(({ data })=>[
+                default: _withCtx(({ data }: Qux)=>[
                         _createTextVNode(_toDisplayString(data), 1)
                     ]),
                 _: 1 /* STABLE */

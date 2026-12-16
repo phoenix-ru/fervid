@@ -1,20 +1,23 @@
 use std::borrow::Cow;
 
 use fervid_core::{
-    AttributeOrBinding, FervidAtom, StaticStr, StrOrExpr, VBindDirective, VCustomDirective,
-    VForDirective, VModelDirective, VOnDirective, VSlotDirective, VueDirectives,
+    AttributeOrBinding, FervidAtom, NameOnlyDirective, SimpleDirective, StaticStr, StrOrExpr,
+    VBindDirective, VCustomDirective, VForDirective, VModelDirective, VOnDirective, VSlotDirective,
+    VueDirectives,
 };
 use swc_core::common::{BytePos, Span};
+use swc_core::ecma::ast::ArrowFunctionBody;
 use swc_ecma_parser::Syntax;
 use swc_html_ast::Attribute;
 
+use super::super::create_regular_attribute;
+use super::v_for::parse_v_for;
 use crate::{
-    SfcParser,
+    SwcHtmlSfcParser,
     error::{ParseError, ParseErrorKind},
-    v_for::parse_v_for,
 };
 
-impl SfcParser<'_, '_, '_> {
+impl SwcHtmlSfcParser<'_, '_, '_> {
     /// Returns `true` when `v-pre` is discovered
     pub fn process_element_attributes(
         &mut self,
@@ -29,8 +32,11 @@ impl SfcParser<'_, '_, '_> {
         }
 
         // Check existence of `v-pre` in attributes
-        let has_v_pre = raw_attributes.iter().any(|attr| attr.name == "v-pre");
-        if has_v_pre {
+        if let Some(attr) = raw_attributes.iter().find(|attr| attr.name == "v-pre") {
+            let lo = attr.span.lo;
+            vue_directives.get_or_insert_default().v_pre = Some(NameOnlyDirective {
+                name_span: Span::new(lo, lo + BytePos("v-pre".len() as u32)),
+            });
             attrs_or_bindings.extend(
                 raw_attributes
                     .into_iter()
@@ -120,10 +126,8 @@ impl SfcParser<'_, '_, '_> {
             };
             // Parsing directive failed
             ($err_kind: expr) => {
-                self.errors.push(ParseError {
-                    kind: $err_kind,
-                    span: raw_attribute.span,
-                });
+                self.errors
+                    .push(ParseError::new($err_kind, raw_attribute.span));
                 return Err(raw_attribute);
             };
             // Parsing expression failed
@@ -132,10 +136,7 @@ impl SfcParser<'_, '_, '_> {
                 return Err(raw_attribute);
             };
             ($err_kind: expr, $span: expr) => {
-                self.errors.push(ParseError {
-                    kind: $err_kind,
-                    span: $span,
-                });
+                self.errors.push(ParseError::new($err_kind, $span));
                 return Err(raw_attribute);
             };
         }
@@ -400,10 +401,27 @@ impl SfcParser<'_, '_, '_> {
                 match self.parse_expr($value, ts!(), span) {
                     Ok(parsed) => {
                         let directives = get_directives!();
-                        directives.$key = Some(parsed);
+                        directives.$key = Some(SimpleDirective {
+                            value: parsed,
+                            spans: None,
+                        });
                     }
                     Result::Err(expr_err) => self.report_error(expr_err),
                 }
+            };
+        }
+
+        macro_rules! push_marker {
+            ($key:ident) => {
+                push_directive!(
+                    $key,
+                    NameOnlyDirective {
+                        name_span: Span::new(
+                            span.lo,
+                            span.lo + BytePos((2 + directive_name.len()) as u32),
+                        ),
+                    }
+                );
             };
         }
 
@@ -447,6 +465,7 @@ impl SfcParser<'_, '_, '_> {
                 };
 
                 attrs_or_bindings.push(AttributeOrBinding::VBind(VBindDirective {
+                    spans: None,
                     argument,
                     value: parsed_expr,
                     is_camel,
@@ -460,7 +479,7 @@ impl SfcParser<'_, '_, '_> {
             "on" => {
                 let handler = match raw_attribute.value {
                     Some(ref value) => match self.parse_expr(value, ts!(), span) {
-                        Ok(parsed) => Some(parsed),
+                        Ok(parsed) => Some(ArrowFunctionBody::Expr(parsed)),
                         Err(expr_err) => {
                             bail!(js, expr_err);
                         }
@@ -469,6 +488,7 @@ impl SfcParser<'_, '_, '_> {
                 };
 
                 attrs_or_bindings.push(AttributeOrBinding::VOn(VOnDirective {
+                    spans: None,
                     event: argument,
                     handler,
                     modifiers,
@@ -487,7 +507,7 @@ impl SfcParser<'_, '_, '_> {
             }
 
             "else" => {
-                push_directive!(v_else, ());
+                push_marker!(v_else);
             }
 
             "for" => {
@@ -514,13 +534,14 @@ impl SfcParser<'_, '_, '_> {
                     .filter(|raw_slice| newline_normalized_eq(raw_slice, value))
                     .unwrap_or(value.as_str());
 
-                let for_parse_result = match parse_v_for(expr_input, value_span, &self.comments) {
-                    Ok(result) => result,
-                    Err(e) => {
-                        // Not really a `js` error, but that macro is convenient here
-                        bail!(js, e);
-                    }
-                };
+                let for_parse_result =
+                    match parse_v_for(expr_input, value_span, &self.comments, self.errors) {
+                        Ok(result) => result,
+                        Err(e) => {
+                            // Not really a `js` error, but that macro is convenient here
+                            bail!(js, e);
+                        }
+                    };
 
                 push_directive!(
                     v_for,
@@ -528,6 +549,7 @@ impl SfcParser<'_, '_, '_> {
                         parse_result: Box::new(for_parse_result),
                         patch_flags: Default::default(),
                         span,
+                        spans: None,
                     }
                 );
             }
@@ -543,23 +565,21 @@ impl SfcParser<'_, '_, '_> {
                         update_handler: None,
                         modifiers,
                         span,
+                        spans: None,
                     });
                 }
             }
 
             "slot" => {
-                let value =
-                    raw_attribute
-                        .value
-                        .and_then(|v| match self.parse_pat(&v, ts!(), span) {
-                            Ok(value) => Some(Box::new(value)),
-                            Result::Err(_) => None,
-                        });
+                let value = raw_attribute
+                    .value
+                    .and_then(|v| self.parse_pat(&v, ts!(), span).ok());
                 push_directive!(
                     v_slot,
                     VSlotDirective {
                         slot_name: argument,
-                        value,
+                        value: value.into_iter().collect(),
+                        spans: None,
                     }
                 );
             }
@@ -580,11 +600,11 @@ impl SfcParser<'_, '_, '_> {
             }
 
             "once" => {
-                push_directive!(v_once, ());
+                push_marker!(v_once);
             }
 
             "pre" => {
-                push_directive!(v_pre, ());
+                push_marker!(v_pre);
             }
 
             "memo" => {
@@ -593,7 +613,7 @@ impl SfcParser<'_, '_, '_> {
             }
 
             "cloak" => {
-                push_directive!(v_cloak, ());
+                push_marker!(v_cloak);
             }
 
             // Custom
@@ -607,6 +627,7 @@ impl SfcParser<'_, '_, '_> {
                         modifiers,
                         value: None,
                         span: raw_attribute.span,
+                        spans: None,
                     });
                     break 'custom;
                 };
@@ -621,6 +642,7 @@ impl SfcParser<'_, '_, '_> {
                             modifiers,
                             value: Some(parsed),
                             span: raw_attribute.span,
+                            spans: None,
                         });
                     }
                     Result::Err(expr_err) => self.report_error(expr_err),
@@ -629,16 +651,6 @@ impl SfcParser<'_, '_, '_> {
         }
 
         Ok(())
-    }
-}
-
-/// Creates `AttributeOrBinding::RegularAttribute`
-#[inline]
-pub fn create_regular_attribute(raw_attribute: Attribute) -> AttributeOrBinding {
-    AttributeOrBinding::RegularAttribute {
-        name: raw_attribute.name,
-        value: raw_attribute.value,
-        span: raw_attribute.span,
     }
 }
 
@@ -672,7 +684,7 @@ fn newline_normalized_eq(raw: &str, decoded: &str) -> bool {
 
 /// `foo-bar-baz` -> `fooBarBaz`
 #[inline]
-fn to_camel_case(raw: &str, out: &mut String) {
+pub fn to_camel_case(raw: &str, out: &mut String) {
     for (idx, word) in raw.split('-').enumerate() {
         if idx == 0 {
             out.push_str(word);
@@ -947,7 +959,7 @@ mod tests {
     fn it_supports_shorthand_v_bind() {
         fn test_parse_into_bind(name: &str) -> Option<AttributeOrBinding> {
             let mut errors = Vec::new();
-            let mut parser = SfcParser::new("", &mut errors);
+            let mut parser = SwcHtmlSfcParser::new("", &mut errors);
 
             let mut attrs_or_bindings = Vec::new();
             let mut vue_directives = None;
@@ -1004,7 +1016,7 @@ mod tests {
         const SOURCE: &str = r#"<div v-bind:argument="value"></div>"#;
 
         let mut errors = Vec::new();
-        let mut parser = SfcParser::new(SOURCE, &mut errors);
+        let mut parser = SwcHtmlSfcParser::new(SOURCE, &mut errors);
         let mut attrs_or_bindings = Vec::new();
         let mut vue_directives = None;
 
@@ -1054,75 +1066,89 @@ mod tests {
             directives.v_slot.expect("Slot directive should exist")
         }
 
+        fn is_ident_scope(value: &[Pat]) -> bool {
+            matches!(value, [pat] if pat.is_ident())
+        }
+
         assert!(matches!(
             test_parse_into_slot("v-slot", ""),
             VSlotDirective {
                 slot_name: None,
-                value: None
-            }
+                value,
+                spans: None,
+            } if value.is_empty()
         ));
         assert!(matches!(
             test_parse_into_slot("v-slot", "value"),
             VSlotDirective {
                 slot_name: None,
-                value: Some(value)
-            } if value.is_ident()
+                value,
+                spans: None,
+            } if is_ident_scope(&value)
         ));
         assert!(matches!(
             test_parse_into_slot("v-slot:default", "value"),
             VSlotDirective {
                 slot_name: Some(StrOrExpr::Str(name)),
-                value: Some(value)
-            } if value.is_ident() && name.value == "default"
+                value,
+                spans: None,
+            } if is_ident_scope(&value) && name.value == "default"
         ));
         assert!(matches!(
             test_parse_into_slot("v-slot:[slot]", "value"),
             VSlotDirective {
                 slot_name: Some(StrOrExpr::Expr(name)),
-                value: Some(value)
-            } if value.is_ident() && name.is_ident()
+                value,
+                spans: None,
+            } if is_ident_scope(&value) && name.is_ident()
         ));
         assert!(matches!(
             test_parse_into_slot("v-slot:[slot.name]", "value"),
             VSlotDirective {
                 slot_name: Some(StrOrExpr::Expr(name)),
-                value: Some(value)
-            } if value.is_ident() && name.is_member()
+                value,
+                spans: None,
+            } if is_ident_scope(&value) && name.is_member()
         ));
         assert!(matches!(
             test_parse_into_slot("v-slot:[slot[name]]", "value"),
             VSlotDirective {
                 slot_name: Some(StrOrExpr::Expr(name)),
-                value: Some(value)
-            } if value.is_ident() && name.is_member()
+                value,
+                spans: None,
+            } if is_ident_scope(&value) && name.is_member()
         ));
         assert!(matches!(
             test_parse_into_slot("#default", "value"),
             VSlotDirective {
                 slot_name: Some(StrOrExpr::Str(name)),
-                value: Some(value)
-            } if value.is_ident() && name.value == "default"
+                value,
+                spans: None,
+            } if is_ident_scope(&value) && name.value == "default"
         ));
         assert!(matches!(
             test_parse_into_slot("#[slot]", "value"),
             VSlotDirective {
                 slot_name: Some(StrOrExpr::Expr(name)),
-                value: Some(value)
-            } if value.is_ident() && name.is_ident()
+                value,
+                spans: None,
+            } if is_ident_scope(&value) && name.is_ident()
         ));
         assert!(matches!(
             test_parse_into_slot("#[slot.name]", "value"),
             VSlotDirective {
                 slot_name: Some(StrOrExpr::Expr(name)),
-                value: Some(value)
-            } if value.is_ident() && name.is_member()
+                value,
+                spans: None,
+            } if is_ident_scope(&value) && name.is_member()
         ));
         assert!(matches!(
             test_parse_into_slot("#[slot[name]]", "value"),
             VSlotDirective {
                 slot_name: Some(StrOrExpr::Expr(name)),
-                value: Some(value)
-            } if value.is_ident() && name.is_member()
+                value,
+                spans: None,
+            } if is_ident_scope(&value) && name.is_member()
         ));
     }
 
@@ -1302,12 +1328,17 @@ mod tests {
 
         fn parse_v_for_result(source: &str) -> Box<fervid_core::ForParseResult> {
             let mut errors = Vec::new();
-            let parsed = SfcParser::new(source, &mut errors)
+            let parsed = SwcHtmlSfcParser::new(source, &mut errors)
                 .parse_sfc()
                 .expect("SFC should parse");
             assert!(errors.is_empty(), "{errors:#?}");
             let template = parsed.template.expect("SFC should contain template");
-            let [fervid_core::Node::Element(element)] = template.roots.as_slice() else {
+            let [fervid_core::Node::Element(element)] = template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .as_slice()
+            else {
                 panic!("Expected one element root")
             };
             element
@@ -1341,6 +1372,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(20) },
+                spans: None,
             } if name == "custom-dir" && v.is_ident() && modifiers.is_empty()
         ));
         assert!(matches!(
@@ -1351,6 +1383,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(25) },
+                spans: None,
             } if name == "custom" && arg.value == "arg-name" && v.is_ident() && modifiers.is_empty()
         ));
         assert!(matches!(
@@ -1361,6 +1394,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(27) },
+                spans: None,
             } if name == "custom" && arg.is_bin() && v.is_ident() && modifiers.is_empty()
         ));
         assert!(matches!(
@@ -1371,6 +1405,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(27) },
+                spans: None,
             } if name == "custom" && arg.is_member() && v.is_ident() && modifiers.is_empty()
         ));
         assert!(matches!(
@@ -1381,6 +1416,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(28) },
+                spans: None,
             } if name == "custom" && arg.is_member() && v.is_ident() && modifiers.is_empty()
         ));
         assert!(matches!(
@@ -1391,6 +1427,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(26) },
+                spans: None,
             } if name == "custom" && arg.value == "arg[name]" && v.is_ident() && modifiers.is_empty()
         ));
         assert!(matches!(
@@ -1401,6 +1438,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(26) },
+                spans: None,
             } if name == "custom" && v.is_ident() && modifiers.len() == 2
         ));
         assert!(matches!(
@@ -1411,6 +1449,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(28) },
+                spans: None,
             } if name == "custom" && v.is_ident() && modifiers.len() == 2
         ));
         assert!(matches!(
@@ -1421,6 +1460,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(25) },
+                spans: None,
             } if name == "custom" && arg.value == "arg" && v.is_ident() && modifiers.len() == 1
         ));
         assert!(matches!(
@@ -1431,6 +1471,7 @@ mod tests {
                 modifiers,
                 value: Some(v),
                 span: Span { lo: BytePos(1), hi: BytePos(27) },
+                spans: None,
             } if name == "custom" && arg.is_ident() && v.is_ident() && modifiers.len() == 1
         ));
     }
@@ -1443,12 +1484,17 @@ mod tests {
     ) {
         let source = format!("<template>{input}</template>");
         let mut errors = Vec::new();
-        let parsed = SfcParser::new(&source, &mut errors)
+        let parsed = SwcHtmlSfcParser::new(&source, &mut errors)
             .parse_sfc()
             .expect("SFC should parse");
         assert!(errors.is_empty(), "{errors:#?}");
         let template = parsed.template.expect("SFC should contain template");
-        let [fervid_core::Node::Element(element)] = template.roots.as_slice() else {
+        let [fervid_core::Node::Element(element)] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
             panic!("Expected one span element")
         };
         let result = &element
@@ -1527,7 +1573,7 @@ mod tests {
         let mut errors = Vec::new();
         // Backing input matches the constructed `name="value"` attribute span
         let source = format!("{name}=\"{value}\"");
-        let mut parser = SfcParser::new(&source, &mut errors);
+        let mut parser = SwcHtmlSfcParser::new(&source, &mut errors);
 
         let mut attrs_or_bindings = Vec::new();
         let mut vue_directives = None;
@@ -1554,7 +1600,7 @@ mod tests {
         let mut errors = Vec::new();
         // Backing input matches the constructed `name="value"` attribute span
         let source = format!("{name}=\"{value}\"");
-        let mut parser = SfcParser::new(&source, &mut errors);
+        let mut parser = SwcHtmlSfcParser::new(&source, &mut errors);
 
         let mut attrs_or_bindings = Vec::new();
         let mut vue_directives = None;
@@ -1586,7 +1632,7 @@ mod tests {
         let mut errors = Vec::new();
         // Backing input matches the constructed `name="value"` attribute span
         let source = format!("{name}=\"{value}\"");
-        let mut parser = SfcParser::new(&source, &mut errors);
+        let mut parser = SwcHtmlSfcParser::new(&source, &mut errors);
 
         let mut attrs_or_bindings = Vec::new();
         let mut vue_directives = None;

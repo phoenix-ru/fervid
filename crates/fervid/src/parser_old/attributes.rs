@@ -1,6 +1,6 @@
 use fervid_core::{
-    AttributeOrBinding, FervidAtom, StrOrExpr, VBindDirective, VCustomDirective, VForDirective,
-    VModelDirective, VOnDirective, VSlotDirective, VueDirectives,
+    AttributeOrBinding, FervidAtom, NameOnlyDirective, SimpleDirective, StrOrExpr, VBindDirective,
+    VCustomDirective, VForDirective, VModelDirective, VOnDirective, VSlotDirective, VueDirectives,
 };
 use nom::{
     Err, IResult, Parser,
@@ -12,7 +12,7 @@ use nom::{
     multi::many0,
     sequence::{delimited, preceded},
 };
-use swc_core::common::DUMMY_SP;
+use swc_core::{common::DUMMY_SP, ecma::ast::ArrowFunctionBody};
 
 use crate::parser_old::{
     ecma::{parse_js, parse_js_pat},
@@ -245,7 +245,10 @@ fn parse_directive<'i>(
             match parse_js($value, 0, 0) {
                 Ok(parsed) => {
                     let directives = get_directives!();
-                    directives.$key = Some(parsed);
+                    directives.$key = Some(SimpleDirective {
+                        value: parsed,
+                        spans: None,
+                    });
                 }
                 Result::Err(_) => {}
             }
@@ -283,6 +286,7 @@ fn parse_directive<'i>(
             let argument = convert_argument(argument, is_dynamic, input)?;
 
             attributes.push(AttributeOrBinding::VBind(VBindDirective {
+                spans: None,
                 argument,
                 value: parsed_expr,
                 is_camel,
@@ -296,11 +300,12 @@ fn parse_directive<'i>(
             let argument = convert_argument(argument, is_dynamic, input)?;
 
             attributes.push(AttributeOrBinding::VOn(VOnDirective {
+                spans: None,
                 event: argument,
                 handler: value.and_then(|value| {
                     // TODO span
                     let parse_result = parse_js(value, 0, 0);
-                    parse_result.ok()
+                    parse_result.ok().map(ArrowFunctionBody::Expr)
                 }),
                 modifiers,
                 span: DUMMY_SP,
@@ -311,7 +316,13 @@ fn parse_directive<'i>(
 
             // TODO Span
             if let Ok(condition) = parse_js(value, 0, 0) {
-                push_directive!(v_if, condition);
+                push_directive!(
+                    v_if,
+                    SimpleDirective {
+                        value: condition,
+                        spans: None
+                    }
+                );
             }
         }
         "else-if" => {
@@ -319,11 +330,22 @@ fn parse_directive<'i>(
 
             // TODO Span
             if let Ok(condition) = parse_js(value, 0, 0) {
-                push_directive!(v_else_if, condition);
+                push_directive!(
+                    v_else_if,
+                    SimpleDirective {
+                        value: condition,
+                        spans: None
+                    }
+                );
             }
         }
         "else" => {
-            push_directive!(v_else, ());
+            push_directive!(
+                v_else,
+                NameOnlyDirective {
+                    name_span: DUMMY_SP
+                }
+            );
         }
         "for" => {
             let value = expect_value!();
@@ -351,7 +373,8 @@ fn parse_directive<'i>(
                             source_const_type: Default::default(),
                         }),
                         patch_flags: Default::default(),
-                        span: DUMMY_SP
+                        span: DUMMY_SP,
+                        spans: None,
                     }
                 );
             };
@@ -369,16 +392,14 @@ fn parse_directive<'i>(
                     update_handler: None,
                     modifiers,
                     span: DUMMY_SP, // TODO
+                    spans: None,
                 });
             }
         }
         "slot" => {
             let value = value.and_then(|v| {
                 // TODO Span
-                match parse_js_pat(v, 0, 0) {
-                    Ok(value) => Some(Box::new(value)),
-                    Result::Err(_) => None,
-                }
+                parse_js_pat(v, 0, 0).ok()
             });
             let argument = convert_argument(argument, is_dynamic, input)?;
 
@@ -386,7 +407,8 @@ fn parse_directive<'i>(
                 v_slot,
                 VSlotDirective {
                     slot_name: argument,
-                    value,
+                    value: value.into_iter().collect(),
+                    spans: None,
                 }
             );
         }
@@ -403,17 +425,32 @@ fn parse_directive<'i>(
             push_directive_js!(v_text, value);
         }
         "once" => {
-            push_directive!(v_once, ());
+            push_directive!(
+                v_once,
+                NameOnlyDirective {
+                    name_span: DUMMY_SP
+                }
+            );
         }
         "pre" => {
-            push_directive!(v_pre, ());
+            push_directive!(
+                v_pre,
+                NameOnlyDirective {
+                    name_span: DUMMY_SP
+                }
+            );
         }
         "memo" => {
             let value = expect_value!();
             push_directive_js!(v_memo, value);
         }
         "cloak" => {
-            push_directive!(v_cloak, ());
+            push_directive!(
+                v_cloak,
+                NameOnlyDirective {
+                    name_span: DUMMY_SP
+                }
+            );
         }
 
         // Custom
@@ -429,6 +466,7 @@ fn parse_directive<'i>(
                     modifiers,
                     value: None,
                     span: DUMMY_SP,
+                    spans: None,
                 });
                 break 'custom;
             };
@@ -442,6 +480,7 @@ fn parse_directive<'i>(
                     modifiers,
                     value: Some(parsed),
                     span: DUMMY_SP,
+                    spans: None,
                 });
             }
         }

@@ -55,21 +55,21 @@ pub fn transform_template_attributes(ctx: &mut TransformSfcContext, children: &[
             }
         }
 
-        for expr in [
-            directives.v_html.as_deref(),
-            directives.v_show.as_deref(),
-            directives.v_text.as_deref(),
+        for directive in [
+            directives.v_html.as_ref(),
+            directives.v_show.as_ref(),
+            directives.v_text.as_ref(),
             // `v-memo` is not discarded if paired with `v-for`
             if has_v_for {
                 None
             } else {
-                directives.v_memo.as_deref()
+                directives.v_memo.as_ref()
             },
         ]
         .into_iter()
         .flatten()
         {
-            report_discarded_attribute(ctx, expr.span());
+            report_discarded_attribute(ctx, directive.value.span());
         }
 
         for directive in &directives.v_model {
@@ -96,9 +96,12 @@ mod tests {
         VForDirective, VModelDirective, VOnDirective, VueDirectives,
     };
     use fervid_core::{SfcTemplateBlock, VSlotDirective};
-    use swc_core::common::{BytePos, DUMMY_SP, Span};
+    use swc_core::{
+        common::{BytePos, DUMMY_SP, Span},
+        ecma::ast::ArrowFunctionBody,
+    };
 
-    use crate::test_utils::{element_from_tag, js, pat};
+    use crate::test_utils::{NAME_ONLY_DIRECTIVE, element_from_tag, js, js_directive, pat};
 
     use super::*;
 
@@ -115,7 +118,7 @@ mod tests {
         for roots in [
             vec![template_branch(
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
                 vec![regular_key("outer")],
@@ -123,7 +126,7 @@ mod tests {
             )],
             vec![template_branch(
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
                 vec![regular_key("outer")],
@@ -133,7 +136,7 @@ mod tests {
                 element_with_if("div", "ok"),
                 template_branch(
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                     vec![regular_key("outer")],
@@ -160,7 +163,7 @@ mod tests {
         binding.span = key_span;
         let roots = vec![template_branch(
             VueDirectives {
-                v_if: Some(js("ok")),
+                v_if: Some(js_directive("ok")),
                 ..Default::default()
             },
             vec![key],
@@ -192,8 +195,9 @@ mod tests {
             regular_attribute("id", "ignored"),
             AttributeOrBinding::VBind(VBindDirective::new(Some("title".into()), js("title"))),
             AttributeOrBinding::VOn(VOnDirective {
+                spans: None,
                 event: Some("click".into()),
-                handler: Some(js("onClick")),
+                handler: Some(ArrowFunctionBody::Expr(js("onClick"))),
                 modifiers: vec![],
                 span: DUMMY_SP,
             }),
@@ -201,7 +205,7 @@ mod tests {
             assert_diagnostic_count(
                 &[template_branch(
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                     vec![attribute],
@@ -219,8 +223,8 @@ mod tests {
         assert_diagnostic_count(
             &[template_branch(
                 VueDirectives {
-                    v_if: Some(js("ok")),
-                    v_show: Some(js("visible")),
+                    v_if: Some(js_directive("ok")),
+                    v_show: Some(js_directive("visible")),
                     ..Default::default()
                 },
                 vec![],
@@ -239,11 +243,11 @@ mod tests {
         // <template v-if="ok" v-model="value"><div/></template>
         let cases = [
             VueDirectives {
-                v_html: Some(js("html")),
+                v_html: Some(js_directive("html")),
                 ..Default::default()
             },
             VueDirectives {
-                v_text: Some(js("text")),
+                v_text: Some(js_directive("text")),
                 ..Default::default()
             },
             VueDirectives {
@@ -260,11 +264,12 @@ mod tests {
                     update_handler: None,
                     modifiers: vec![],
                     span: DUMMY_SP,
+                    spans: None,
                 }],
                 ..Default::default()
             },
         ];
-        let v_if = Some(js("ok"));
+        let v_if = Some(js_directive("ok"));
         for mut directives in cases {
             directives.v_if = v_if.clone();
             assert_diagnostic_count(
@@ -284,8 +289,8 @@ mod tests {
             &[
                 template_branch(
                     VueDirectives {
-                        v_if: Some(js("ok")),
-                        v_once: Some(()),
+                        v_if: Some(js_directive("ok")),
+                        v_once: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                     vec![],
@@ -294,7 +299,7 @@ mod tests {
                 template_branch(
                     VueDirectives {
                         v_for: Some(v_for_directive()),
-                        v_memo: Some(js("[item.id]")),
+                        v_memo: Some(js_directive("[item.id]")),
                         ..Default::default()
                     },
                     vec![],
@@ -321,15 +326,16 @@ mod tests {
     fn template_v_for_key_does_not_preserve_other_attributes() {
         // <template v-for="item in items" :key="item.id" id="ignored"><div/></template>
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![template_branch(
+            content: fervid_core::SfcTemplateContent::Inline(vec![template_branch(
                 VueDirectives {
                     v_for: Some(v_for_directive()),
                     ..Default::default()
                 },
                 vec![bound_key("item.id"), regular_attribute("id", "ignored")],
                 vec![element("div")],
-            )],
+            )]),
             span: DUMMY_SP,
         };
         let mut ctx = TransformSfcContext::anonymous();
@@ -347,7 +353,8 @@ mod tests {
             VueDirectives {
                 v_slot: Some(VSlotDirective {
                     slot_name: Some("default".into()),
-                    value: None,
+                    value: Vec::new(),
+                    spans: None,
                 }),
                 ..Default::default()
             },
@@ -355,8 +362,9 @@ mod tests {
             vec![element("div")],
         ));
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(component)],
+            content: fervid_core::SfcTemplateContent::Inline(vec![Node::Element(component)]),
             span: DUMMY_SP,
         };
         let mut ctx = TransformSfcContext::anonymous();
@@ -380,7 +388,7 @@ mod tests {
             assert_diagnostic_count(
                 &[template_branch(
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         v_for: Some(v_for_directive()),
                         ..Default::default()
                     },
@@ -430,7 +438,7 @@ mod tests {
     fn element_with_if(tag: &str, condition: &str) -> Node {
         let mut element = element_from_tag(tag);
         element.starting_tag.directives = Some(Box::new(VueDirectives {
-            v_if: Some(js(condition)),
+            v_if: Some(js_directive(condition)),
             ..Default::default()
         }));
         Node::Element(element)
@@ -462,6 +470,7 @@ mod tests {
 
     fn v_for_directive() -> VForDirective {
         VForDirective {
+            spans: None,
             parse_result: Box::new(ForParseResult {
                 source: js("items"),
                 value: pat("item"),

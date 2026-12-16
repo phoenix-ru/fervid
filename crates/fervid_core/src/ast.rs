@@ -100,7 +100,7 @@ pub enum SlotFlag {
 #[derive(Debug, Clone)]
 pub struct SlotBuild {
     pub name: StrOrExpr,
-    pub props: Option<Box<Pat>>,
+    pub props: Vec<Pat>,
     pub source: SlotSource,
 }
 
@@ -134,7 +134,7 @@ pub struct DynamicSlotRenderList {
 #[derive(Debug, Clone)]
 pub struct DynamicSlotBuild {
     pub name: StrOrExpr,
-    pub props: Option<Box<Pat>>,
+    pub props: Vec<Pat>,
     pub source: SlotSource,
     pub key: Option<usize>,
 }

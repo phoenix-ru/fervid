@@ -13,7 +13,9 @@ use swc_core::common::{BytePos, DUMMY_SP, Span};
 
 use crate::{
     CodegenContext,
-    test_utils::{js, regular_attribute, to_str, transform_context, v_bind_attribute},
+    test_utils::{
+        js, js_directive, regular_attribute, to_str, transform_context, v_bind_attribute,
+    },
 };
 
 macro_rules! slot {
@@ -489,7 +491,7 @@ fn conditional_slot_outlet_preserves_user_key() {
     // <slot v-if="ok" :key="userKey" />
     let mut input = slot!(vec![v_bind_attribute("key", "userKey")]);
     input.starting_tag.directives = Some(Box::new(VueDirectives {
-        v_if: Some(js("ok")),
+        v_if: Some(js_directive("ok")),
         ..Default::default()
     }));
     test_out(
@@ -504,7 +506,7 @@ fn conditional_slot_outlet_receives_sixth_branch_key() {
     // <slot v-if="ok" />
     let mut input = slot!(vec![]);
     input.starting_tag.directives = Some(Box::new(VueDirectives {
-        v_if: Some(js("ok")),
+        v_if: Some(js_directive("ok")),
         ..Default::default()
     }));
     test_out(
@@ -527,8 +529,9 @@ struct SlotTestOptions<'a> {
 
 fn test_out_with_options(input: ElementNode, expected: &str, options: SlotTestOptions) {
     let mut template = SfcTemplateBlock {
+        content_span: DUMMY_SP,
         lang: "html".into(),
-        roots: vec![Node::Element(input)],
+        content: fervid_core::SfcTemplateContent::Inline(vec![Node::Element(input)]),
         span: DUMMY_SP,
     };
     let mut ctx = transform_context();
@@ -538,11 +541,16 @@ fn test_out_with_options(input: ElementNode, expected: &str, options: SlotTestOp
     assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
 
     assert_eq!(
-        template.roots.len(),
+        template.content.as_inline().expect("inline template").len(),
         1,
         "slot fixture needs exactly one root"
     );
-    let mut node = template.roots.pop().expect("slot fixture needs a root");
+    let mut node = template
+        .content
+        .as_inline_mut()
+        .expect("inline template")
+        .pop()
+        .expect("slot fixture needs a root");
     if let Some(branch_key) = options.branch_key {
         let Node::Element(element) = &mut node else {
             panic!("slot outlet must be an element");

@@ -52,7 +52,7 @@ pub fn transform_if(
                 validate_branch_keys(ctx, &seq, &branch_keys);
                 branch_keys.clear();
                 next_key_base += 1 + seq.else_if_nodes.len() + (seq.else_node.is_some() as usize);
-                new_children.push(Node::ConditionalSeq(seq))
+                new_children.push(Node::ConditionalSeq(seq));
             }
         };
         ($child: expr) => {
@@ -73,19 +73,44 @@ pub fn transform_if(
         }};
     }
 
-    for mut child in children.drain(..) {
+    let mut remaining = children.drain(..);
+
+    while let Some(mut child) = remaining.next() {
+        // Handle gaps in between branches
+        if seq.is_some() && is_branch_gap(&child) {
+            let rest = remaining.as_slice();
+            let gap_len = rest.iter().take_while(|node| is_branch_gap(node)).count();
+
+            // Next element joins the sequence if it's from the same slot (i.e. no v-slot)
+            // and has either v-else-if or v-else (and no v-if because it will start a new seq).
+            let joins_seq = matches!(
+                rest.get(gap_len),
+                Some(Node::Element(element))
+                    if !is_template_slot_carrier(element)
+                        && element.starting_tag.directives.as_ref().is_some_and(|d| {
+                            d.v_if.is_none() && (d.v_else_if.is_some() || d.v_else.is_some())
+                        })
+            );
+
+            if joins_seq {
+                // Preserve comments in dev when no Transition and ignore whitespace-only text
+                for node in std::iter::once(child).chain(remaining.by_ref().take(gap_len)) {
+                    if is_dev && is_parent_not_transition && matches!(node, Node::Comment(..)) {
+                        comments.push(node);
+                    }
+                }
+            } else {
+                finish_seq!(child);
+                new_children.extend(remaining.by_ref().take(gap_len));
+            }
+
+            continue;
+        }
+
         // Only process `ElementNode`s.
         // Otherwise, when we have an `if` node, ignore `Comment`s and finish sequence.
         let child_element = match child {
             Node::Element(ref mut element_node) => element_node,
-            Node::Comment(_, _) => {
-                if seq.is_some() && is_dev && is_parent_not_transition {
-                    comments.push(child);
-                } else if seq.is_none() {
-                    new_children.push(child);
-                }
-                continue;
-            }
             child => {
                 finish_seq!(child);
                 continue;
@@ -96,11 +121,12 @@ pub fn transform_if(
         if is_template_slot_carrier(child_element) {
             if let Some(directives) = child_element.starting_tag.directives.as_mut() {
                 if let Some(ref mut v_if_cond) = directives.v_if {
-                    ctx.bindings_helper.transform_expr(v_if_cond, scope_to_use);
+                    ctx.bindings_helper
+                        .transform_expr(&mut v_if_cond.value, scope_to_use);
                 }
                 if let Some(ref mut v_else_if_cond) = directives.v_else_if {
                     ctx.bindings_helper
-                        .transform_expr(v_else_if_cond, scope_to_use);
+                        .transform_expr(&mut v_else_if_cond.value, scope_to_use);
                 }
             }
 
@@ -123,7 +149,7 @@ pub fn transform_if(
             branch_keys.push(branch_key_source(&branch_node, next_key_base));
             seq = Some(ConditionalNodeSequence {
                 if_node: Box::new(Conditional {
-                    condition: *v_if,
+                    condition: *v_if.value,
                     node: branch_node,
                 }),
                 else_if_nodes: vec![],
@@ -141,7 +167,7 @@ pub fn transform_if(
                 ctx.errors
                     .push(TransformError::TemplateError(TemplateError {
                         // TODO Use span of directive, not of Expr
-                        span: v_else_if.span(),
+                        span: v_else_if.value.span(),
                         kind: TemplateErrorKind::VElseNoAdjacentIf,
                     }));
                 finish_seq!(child);
@@ -165,7 +191,7 @@ pub fn transform_if(
             prepare_branch_codegen(&mut branch_node);
             let key = branch_key_source(&branch_node, seq.key_base + seq.else_if_nodes.len() + 1);
             seq.else_if_nodes.push(Conditional {
-                condition: *v_else_if,
+                condition: *v_else_if.value,
                 node: branch_node,
             });
             branch_keys.push(key);
@@ -220,6 +246,7 @@ pub fn transform_if(
         new_children.push(Node::ConditionalSeq(seq))
     }
 
+    drop(remaining);
     *children = new_children;
 }
 
@@ -641,6 +668,19 @@ fn is_same_key(a: &AttributeOrBinding, b: &AttributeOrBinding) -> bool {
     }
 }
 
+/// Returns true for nodes which can be in between conditional branches,
+/// e.g. spaces and comments in between do not break the conditional sequence:
+/// <div v-if="foo"/> <!-- comment --> <div v-else />
+fn is_branch_gap(node: &Node) -> bool {
+    match node {
+        Node::Comment(..) => true,
+        Node::Text(text, _) => text
+            .bytes()
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0C')),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fervid_core::{AttributeOrBinding, VBindDirective, VueDirectives};
@@ -649,7 +689,7 @@ mod tests {
     use crate::{
         error::{TemplateErrorKind, TransformError},
         template::core::transform_template_attributes::transform_template_attributes,
-        test_utils::{element_from_tag, js, to_str},
+        test_utils::{NAME_ONLY_DIRECTIVE, element_from_tag, js, js_directive, to_str},
     };
 
     use super::*;
@@ -675,7 +715,7 @@ mod tests {
         let mut template = branch(
             "template",
             VueDirectives {
-                v_if: Some(js("ok")),
+                v_if: Some(js_directive("ok")),
                 ..Default::default()
             },
         );
@@ -714,8 +754,9 @@ mod tests {
         };
         element.tag_type = ElementKind::Component;
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![component],
+            content: fervid_core::SfcTemplateContent::Inline(vec![component]),
             span: DUMMY_SP,
         };
         crate::template::transform_and_record_template(
@@ -723,7 +764,12 @@ mod tests {
             &mut TransformSfcContext::anonymous(),
         );
 
-        let [Node::ConditionalSeq(seq)] = template.roots.as_slice() else {
+        let [Node::ConditionalSeq(seq)] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
             panic!("component v-if should fold into a conditional");
         };
         let Node::Element(element) = &seq.if_node.node else {
@@ -748,7 +794,7 @@ mod tests {
             branch(
                 "p",
                 VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 },
             ),
@@ -771,7 +817,7 @@ mod tests {
             branch(
                 "p",
                 VueDirectives {
-                    v_else_if: Some(js("orNot")),
+                    v_else_if: Some(js_directive("orNot")),
                     ..Default::default()
                 },
             ),
@@ -794,7 +840,7 @@ mod tests {
         let mut else_template = branch(
             "template",
             VueDirectives {
-                v_else: Some(()),
+                v_else: Some(NAME_ONLY_DIRECTIVE),
                 ..Default::default()
             },
         );
@@ -808,7 +854,7 @@ mod tests {
             branch(
                 "p",
                 VueDirectives {
-                    v_else_if: Some(js("orNot")),
+                    v_else_if: Some(js_directive("orNot")),
                     ..Default::default()
                 },
             ),
@@ -838,7 +884,12 @@ mod tests {
         crate::template::transform_and_record_template(&mut template, &mut ctx);
 
         assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
-        let [Node::ConditionalSeq(seq)] = template.roots.as_slice() else {
+        let [Node::ConditionalSeq(seq)] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
             panic!("branches and comments should form one conditional sequence");
         };
         assert_eq!(to_str(&seq.if_node.condition), "_ctx.ok");
@@ -875,15 +926,21 @@ mod tests {
     fn should_prefix_v_if_condition() {
         // <div v-if="ok"/>
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![if_branch("div", "ok")],
+            content: fervid_core::SfcTemplateContent::Inline(vec![if_branch("div", "ok")]),
             span: DUMMY_SP,
         };
         crate::template::transform_and_record_template(
             &mut template,
             &mut TransformSfcContext::anonymous(),
         );
-        let [Node::ConditionalSeq(seq)] = template.roots.as_slice() else {
+        let [Node::ConditionalSeq(seq)] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
             panic!("v-if should form a conditional");
         };
         assert_eq!(to_str(&seq.if_node.condition), "_ctx.ok");
@@ -926,7 +983,12 @@ mod tests {
     fn v_if_loc_should_not_depend_on_the_last_parsed_template() {
         let source = r#"<div v-if="ok">hello</div>"#;
         let mut template = parse_template(source);
-        let [Node::Element(element)] = template.roots.as_slice() else {
+        let [Node::Element(element)] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
             panic!("parser should produce one branch element");
         };
         let original_span = element.span;
@@ -938,7 +1000,12 @@ mod tests {
         crate::template::transform_and_record_template(&mut template, &mut ctx);
 
         assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
-        let [Node::ConditionalSeq(seq)] = template.roots.as_mut_slice() else {
+        let [Node::ConditionalSeq(seq)] = template
+            .content
+            .as_inline_mut()
+            .expect("inline template")
+            .as_mut_slice()
+        else {
             panic!("v-if should form one conditional sequence");
         };
         assert_eq!(seq.span, original_span);
@@ -966,7 +1033,7 @@ mod tests {
             vec![branch(
                 "div",
                 VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 },
             )],
@@ -975,7 +1042,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -986,7 +1053,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -997,7 +1064,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -1008,7 +1075,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -1043,7 +1110,7 @@ mod tests {
             vec![branch(
                 "div",
                 VueDirectives {
-                    v_else_if: Some(js("foo")),
+                    v_else_if: Some(js_directive("foo")),
                     ..Default::default()
                 },
             )],
@@ -1052,7 +1119,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else_if: Some(js("foo")),
+                        v_else_if: Some(js_directive("foo")),
                         ..Default::default()
                     },
                 ),
@@ -1063,7 +1130,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else_if: Some(js("foo")),
+                        v_else_if: Some(js_directive("foo")),
                         ..Default::default()
                     },
                 ),
@@ -1074,7 +1141,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else_if: Some(js("foo")),
+                        v_else_if: Some(js_directive("foo")),
                         ..Default::default()
                     },
                 ),
@@ -1085,7 +1152,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else_if: Some(js("foo")),
+                        v_else_if: Some(js_directive("foo")),
                         ..Default::default()
                     },
                 ),
@@ -1095,14 +1162,14 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
                 branch(
                     "div",
                     VueDirectives {
-                        v_else_if: Some(js("ok")),
+                        v_else_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                 ),
@@ -1133,14 +1200,14 @@ mod tests {
             branch(
                 "div",
                 VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 },
             ),
             branch(
                 "div",
                 VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 },
             ),
@@ -1180,7 +1247,7 @@ mod tests {
             let mut second = branch(
                 "div",
                 VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 },
             );
@@ -1217,7 +1284,7 @@ mod tests {
         let mut children = vec![
             template_branch(
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
                 vec![regular_key("outer")],
@@ -1227,7 +1294,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -1266,7 +1333,7 @@ mod tests {
         let mut children = vec![
             template_branch(
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
                 vec![regular_key("outer")],
@@ -1276,7 +1343,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -1310,7 +1377,7 @@ mod tests {
             vec![
                 template_branch(
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                     vec![],
@@ -1320,7 +1387,7 @@ mod tests {
                     branch(
                         "div",
                         VueDirectives {
-                            v_else: Some(()),
+                            v_else: Some(NAME_ONLY_DIRECTIVE),
                             ..Default::default()
                         },
                     ),
@@ -1344,7 +1411,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -1364,7 +1431,7 @@ mod tests {
             vec![
                 template_branch(
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                     vec![],
@@ -1374,7 +1441,7 @@ mod tests {
                     branch(
                         "div",
                         VueDirectives {
-                            v_else: Some(()),
+                            v_else: Some(NAME_ONLY_DIRECTIVE),
                             ..Default::default()
                         },
                     ),
@@ -1397,7 +1464,7 @@ mod tests {
                     branch(
                         "p",
                         VueDirectives {
-                            v_else_if: Some(js("other")),
+                            v_else_if: Some(js_directive("other")),
                             ..Default::default()
                         },
                     ),
@@ -1407,7 +1474,7 @@ mod tests {
                     branch(
                         "b",
                         VueDirectives {
-                            v_else: Some(()),
+                            v_else: Some(NAME_ONLY_DIRECTIVE),
                             ..Default::default()
                         },
                     ),
@@ -1451,7 +1518,7 @@ mod tests {
                     branch(
                         "div",
                         VueDirectives {
-                            v_else: Some(()),
+                            v_else: Some(NAME_ONLY_DIRECTIVE),
                             ..Default::default()
                         },
                     ),
@@ -1475,7 +1542,7 @@ mod tests {
                     branch(
                         "div",
                         VueDirectives {
-                            v_else: Some(()),
+                            v_else: Some(NAME_ONLY_DIRECTIVE),
                             ..Default::default()
                         },
                     ),
@@ -1501,7 +1568,7 @@ mod tests {
                     branch(
                         "div",
                         VueDirectives {
-                            v_else: Some(()),
+                            v_else: Some(NAME_ONLY_DIRECTIVE),
                             ..Default::default()
                         },
                     ),
@@ -1544,7 +1611,7 @@ mod tests {
             branch(
                 "p",
                 VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 },
             ),
@@ -1553,14 +1620,14 @@ mod tests {
             branch(
                 "p",
                 VueDirectives {
-                    v_else_if: Some(js("orNot")),
+                    v_else_if: Some(js_directive("orNot")),
                     ..Default::default()
                 },
             ),
             branch(
                 "p",
                 VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 },
             ),
@@ -1595,21 +1662,22 @@ mod tests {
         // <template v-else-if="other" v-once><div/><span/></template>
         // <template v-else v-once><div/><span/></template>
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![
+            content: fervid_core::SfcTemplateContent::Inline(vec![
                 once_template_branch(VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 }),
                 once_template_branch(VueDirectives {
-                    v_else_if: Some(js("other")),
+                    v_else_if: Some(js_directive("other")),
                     ..Default::default()
                 }),
                 once_template_branch(VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 }),
-            ],
+            ]),
             span: DUMMY_SP,
         };
         let mut ctx = TransformSfcContext::anonymous();
@@ -1618,7 +1686,12 @@ mod tests {
 
         assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
         assert_eq!(ctx.directive_scopes.v_once, 0);
-        let [Node::ConditionalSeq(seq)] = template.roots.as_slice() else {
+        let [Node::ConditionalSeq(seq)] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
             panic!("template branches should form one conditional sequence");
         };
         let [else_if] = seq.else_if_nodes.as_slice() else {
@@ -1653,8 +1726,9 @@ mod tests {
     fn conditional_template_once_leaves_loop_codegen_to_structural_transform() {
         // <template v-if="ok" v-for="item in items" v-once><div/><span/></template>
         let mut children = vec![once_template_branch(VueDirectives {
-            v_if: Some(js("ok")),
+            v_if: Some(js_directive("ok")),
             v_for: Some(fervid_core::VForDirective {
+                spans: None,
                 parse_result: Box::new(fervid_core::ForParseResult {
                     source: js("items"),
                     value: crate::test_utils::pat("item"),
@@ -1682,8 +1756,9 @@ mod tests {
         assert!(carrier.codegen_node.is_none(), "v-for owns loop metadata");
 
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: children,
+            content: fervid_core::SfcTemplateContent::Inline(children),
             span: DUMMY_SP,
         };
         crate::template::transform_and_record_template(&mut template, &mut ctx);
@@ -1691,7 +1766,12 @@ mod tests {
         assert!(ctx.errors.is_empty(), "{:#?}", ctx.errors);
         assert_eq!(ctx.directive_scopes.v_once, 0);
         assert_eq!(ctx.directive_scopes.v_for, 0);
-        let [Node::ConditionalSeq(seq)] = template.roots.as_slice() else {
+        let [Node::ConditionalSeq(seq)] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
             panic!("conditional sequence should survive loop transformation");
         };
         let Node::For(for_node) = &seq.if_node.node else {
@@ -1709,16 +1789,15 @@ mod tests {
 
     fn parse_template(source: &str) -> SfcTemplateBlock {
         let source = format!("<template>{source}</template>");
-        let mut errors = vec![];
-        let descriptor = fervid_parser::SfcParser::new(&source, &mut errors)
-            .parse_sfc()
-            .expect("SFC wrapper should parse");
-        assert!(errors.is_empty(), "{errors:#?}");
-        descriptor.template.expect("template block should exist")
+        fervid_parser::parse_sfc(&source)
+            .expect("SFC wrapper should parse")
+            .descriptor
+            .template
+            .expect("template block should exist")
     }
 
     fn once_template_branch(mut directives: VueDirectives) -> Node {
-        directives.v_once = Some(());
+        directives.v_once = Some(NAME_ONLY_DIRECTIVE);
         template_branch(directives, vec![], vec![element("div"), element("span")])
     }
 
@@ -1823,7 +1902,7 @@ mod tests {
                 branch(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -1860,7 +1939,7 @@ mod tests {
         branch(
             tag,
             VueDirectives {
-                v_if: Some(js(condition)),
+                v_if: Some(js_directive(condition)),
                 ..Default::default()
             },
         )

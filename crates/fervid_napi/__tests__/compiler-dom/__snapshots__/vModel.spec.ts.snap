@@ -245,7 +245,7 @@ export default {
     render (_ctx, _cache, $props, $setup, $data, $options) {
         return _withDirectives((_openBlock(), _createElementBlock("textarea", {
             "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event)=>_ctx.model = $event)
-        }, "</template>", 512)), [
+        }, null, 512)), [
             [
                 _vModelText,
                 _ctx.model

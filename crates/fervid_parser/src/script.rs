@@ -1,14 +1,14 @@
-use fervid_core::{SfcScriptBlock, SfcScriptLang};
+use fervid_core::{SfcScriptBlock, SfcScriptContent, SfcScriptLang};
 use swc_core::{
-    common::Span,
+    common::{DUMMY_SP, Span},
     ecma::ast::{Expr, Module, Pat},
 };
 use swc_ecma_parser::{EsSyntax, Parser, StringInput, Syntax, TsSyntax, lexer::Lexer};
 use swc_html_ast::{Child, Element};
 
-use crate::{ParseError, SfcParser, error::ParseErrorKind};
+use crate::{ParseError, SwcHtmlSfcParser, error::ParseErrorKind};
 
-impl SfcParser<'_, '_, '_> {
+impl SwcHtmlSfcParser<'_, '_, '_> {
     /// Parses the `<script>` and `<script setup>`, both in EcmaScript and TypeScript
     pub fn parse_sfc_script_element(
         &mut self,
@@ -23,19 +23,19 @@ impl SfcParser<'_, '_, '_> {
             match attr.name.as_str() {
                 "setup" => {
                     if is_setup_seen {
-                        self.report_error(ParseError {
-                            kind: ParseErrorKind::DuplicateAttribute,
-                            span: attr.span,
-                        });
+                        self.report_error(ParseError::new(
+                            ParseErrorKind::DuplicateAttribute,
+                            attr.span,
+                        ));
                     }
 
                     is_setup = true;
                     is_setup_seen = true;
                 }
-                "lang" if is_lang_seen => self.errors.push(ParseError {
-                    kind: ParseErrorKind::DuplicateAttribute,
-                    span: attr.span,
-                }),
+                "lang" if is_lang_seen => self.errors.push(ParseError::new(
+                    ParseErrorKind::DuplicateAttribute,
+                    attr.span,
+                )),
                 "lang" => {
                     is_lang_seen = true;
 
@@ -43,10 +43,10 @@ impl SfcParser<'_, '_, '_> {
                         Some("ts" | "typescript") => SfcScriptLang::Typescript,
                         None | Some("js" | "javascript") => SfcScriptLang::Es,
                         Some(_) => {
-                            return Err(ParseError {
-                                kind: ParseErrorKind::UnsupportedLang,
-                                span: attr.span,
-                            });
+                            return Err(ParseError::new(
+                                ParseErrorKind::UnsupportedLang,
+                                attr.span,
+                            ));
                         }
                     }
                 }
@@ -58,10 +58,10 @@ impl SfcParser<'_, '_, '_> {
         let script_content = match element.children.first() {
             Some(Child::Text(t)) => t,
             Some(_) => {
-                return Err(ParseError {
-                    kind: ParseErrorKind::UnexpectedNonRawTextContent,
-                    span: element.span,
-                });
+                return Err(ParseError::new(
+                    ParseErrorKind::UnexpectedNonRawTextContent,
+                    element.span,
+                ));
             }
             None if self.ignore_empty => {
                 return Ok(None);
@@ -69,13 +69,14 @@ impl SfcParser<'_, '_, '_> {
             None => {
                 // Allow empty
                 return Ok(Some(SfcScriptBlock {
-                    content: Box::new(Module {
+                    content: SfcScriptContent::Inline(Box::new(Module {
                         span: element.span,
                         body: Vec::new(),
                         shebang: None,
-                    }),
+                    })),
                     lang,
                     is_setup,
+                    content_span: DUMMY_SP,
                     span: element.span,
                 }));
             }
@@ -97,9 +98,10 @@ impl SfcParser<'_, '_, '_> {
         )?;
 
         Ok(Some(SfcScriptBlock {
-            content: Box::new(module_content),
+            content: SfcScriptContent::Inline(Box::new(module_content)),
             lang,
             is_setup,
+            content_span: script_content.span,
             span: element.span,
         }))
     }

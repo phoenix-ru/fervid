@@ -16,7 +16,7 @@ use swc_error_reporters::handler::{HandlerOpts, try_with_handler};
 
 pub fn lint(input: &str) {
     let mut parse_errors = Vec::new();
-    let mut sfc_parser = fervid_parser::SfcParser::new(input, &mut parse_errors);
+    let mut sfc_parser = fervid_parser::SwcHtmlSfcParser::new(input, &mut parse_errors);
 
     let Ok(sfc_descriptor) = sfc_parser.parse_sfc() else {
         println!("No descriptor");
@@ -25,6 +25,9 @@ pub fn lint(input: &str) {
 
     let Some(script_setup) = sfc_descriptor.script_setup else {
         println!("No setup");
+        return;
+    };
+    let Ok(module) = script_setup.content.into_inline() else {
         return;
     };
 
@@ -37,7 +40,6 @@ pub fn lint(input: &str) {
     let result = GLOBALS.set(&Globals::new(), || {
         try_with_handler(cm.clone(), handler_opts, |handler| {
             HANDLER.set(handler, || {
-                let module = script_setup.content;
                 let mut program = Program::Module(*module);
 
                 let unresolved_mark = Mark::new();

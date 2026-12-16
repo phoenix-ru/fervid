@@ -87,9 +87,11 @@ impl Plugin for FarmPluginVueFervid {
             &param.content,
             CompileOptions {
                 filename: std::borrow::Cow::Borrowed(param.resolved_path),
-                id: param.module_id.clone().into(),
+                id: None,
+                parser_options: None,
                 is_prod: Some(true),
                 is_custom_element: Some(is_custom_element),
+                inline_template: None,
                 props_destructure: None,
                 ssr: None,
                 gen_default_as: None,

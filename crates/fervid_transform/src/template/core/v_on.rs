@@ -123,20 +123,30 @@ fn transform_handler(
 
     let scope_to_use = state.current_scope;
 
-    let handler_kind = classify_handler(handler);
-    let is_member_expr = matches!(handler_kind, HandlerKind::MemberExpr);
-    let is_inline = matches!(handler_kind, HandlerKind::Inline);
+    let (mut handler, is_member_expr, is_runtime_constant) = match handler {
+        ArrowFunctionBody::Expr(expr) => {
+            let handler_kind = classify_handler(expr);
+            let is_member_expr = matches!(handler_kind, HandlerKind::MemberExpr);
 
-    // TODO: This must use `exp.constType` instead
-    let is_runtime_constant = is_runtime_constant_handler(ctx, handler, scope_to_use);
+            // TODO: This must use `exp.constType` instead
+            let is_runtime_constant = is_runtime_constant_handler(ctx, expr, scope_to_use);
 
-    // Note: This is a difference with vuejs-core - we wrap the handler in arrow function first
-    // before transforming so that the transformer picks up the `$event` correctly.
-    // This might break the inner spans, however.
-    let mut handler = if is_inline {
-        wrap_in_event_arrow(handler.to_owned())
-    } else {
-        handler.to_owned()
+            // Note: This is a difference with vuejs-core - we wrap the handler in arrow function first
+            // before transforming so that the transformer picks up the `$event` correctly.
+            // This might break the inner spans, however.
+            let handler = if matches!(handler_kind, HandlerKind::Inline) {
+                wrap_in_event_arrow(Box::new(handler.to_owned()))
+            } else {
+                expr.to_owned()
+            };
+
+            (handler, is_member_expr, is_runtime_constant)
+        }
+        ArrowFunctionBody::FunctionBody(_) => (
+            wrap_in_event_arrow(Box::new(handler.to_owned())),
+            false,
+            false,
+        ),
     };
 
     let has_scope_ref = ctx
@@ -401,7 +411,10 @@ mod tests {
         BindingTypes, ElementKind, ExpressionPropNameNode, Node, Property, StrOrExpr,
         TemplateGenerationMode, VOnDirective, VueImports, fervid_atom,
     };
-    use swc_core::{common::DUMMY_SP, ecma::ast::PropName};
+    use swc_core::{
+        common::DUMMY_SP,
+        ecma::ast::{ArrowFunctionBody, PropName},
+    };
 
     use crate::{
         SetupBinding, TransformSfcContext,
@@ -458,8 +471,9 @@ mod tests {
     macro_rules! test_with {
         ($ctx: ident, $in: literal, $expected: literal) => {
             let v_on = VOnDirective {
+                spans: None,
                 event: Some("evt".into()),
-                handler: Some(ts($in)),
+                handler: Some(ArrowFunctionBody::Expr(ts($in))),
                 modifiers: vec![],
                 span: DUMMY_SP,
             };
@@ -1043,8 +1057,9 @@ mod tests {
         let state = TransformNodeState::default();
 
         let mut directive = VOnDirective {
+            spans: None,
             event: Some(event),
-            handler: handler.map(js),
+            handler: handler.map(|source| ArrowFunctionBody::Expr(js(source))),
             modifiers: modifiers
                 .iter()
                 .map(|modifier| (*modifier).into())

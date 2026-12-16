@@ -31,9 +31,11 @@ pub fn compile_sync(source: &str, is_prod: Option<bool>) -> Result<WasmCompileRe
         source,
         CompileOptions {
             filename: "anonymous.vue".into(),
-            id: "".into(),
+            id: None,
+            parser_options: None,
             is_prod,
             is_custom_element: Some(false),
+            inline_template: None,
             props_destructure: Some(PropsDestructureConfig::True),
             ssr: Some(false),
             gen_default_as: None,

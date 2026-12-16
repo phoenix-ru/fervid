@@ -1,4 +1,4 @@
-use fervid_core::{SfcStyleBlock, fervid_atom};
+use fervid_core::{SfcStyleBlock, SfcStyleContent, fervid_atom};
 use fervid_css::*;
 use swc_core::{
     common::DUMMY_SP,
@@ -52,17 +52,20 @@ pub fn transform_style_blocks(
     let mut css_errors = Vec::new();
 
     for style_block in style_blocks.iter_mut() {
-        if style_block.is_scoped && style_block.lang == "css" {
+        if style_block.is_scoped
+            && style_block.lang == "css"
+            && let SfcStyleContent::Inline(content) = &mut style_block.content
+        {
             let result = transform_css(
-                &style_block.content,
-                style_block.span,
+                &content.value,
+                content.span,
                 Some(scope),
                 &mut css_errors,
                 TransformCssConfig::default(),
             );
 
             if let Some(transformed) = result {
-                style_block.content = transformed.into();
+                content.value = transformed.into();
             }
         }
     }
@@ -74,5 +77,5 @@ pub fn transform_style_blocks(
 
 #[inline]
 pub fn should_transform_style_block(block: &SfcStyleBlock) -> bool {
-    block.is_scoped && block.lang == "css"
+    block.is_scoped && block.lang == "css" && block.content.is_inline()
 }

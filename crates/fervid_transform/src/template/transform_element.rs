@@ -16,8 +16,9 @@ use phf::phf_set;
 use swc_core::{
     common::{DUMMY_SP, Span, Spanned, util::take::Take},
     ecma::ast::{
-        ArrayLit, Bool, CallExpr, Callee, Expr, ExprOrSpread, Ident, IdentName, KeyValueProp, Lit,
-        MemberExpr, MemberProp, Number, ObjectLit, Prop, PropOrSpread, Str, UnaryExpr, UnaryOp,
+        ArrayLit, ArrowFunctionBody, Bool, CallExpr, Callee, Expr, ExprOrSpread, Ident, IdentName,
+        KeyValueProp, Lit, MemberExpr, MemberProp, Number, ObjectLit, Prop, PropOrSpread, Str,
+        UnaryExpr, UnaryOp,
     },
 };
 
@@ -34,7 +35,8 @@ use crate::{
             find_prop, is_core_component, is_static_arg_of, to_camel_case, to_pascal_case,
             to_valid_asset_id,
         },
-    }, utils::capitalize_camelize,
+    },
+    utils::capitalize_camelize,
 };
 
 pub enum RuntimeDirective {
@@ -765,7 +767,8 @@ pub fn build_props(
                 if v_on_directive.event.is_none() {
                     patch_markers.has_dynamic_keys = true;
 
-                    let Some(ref exp) = v_on_directive.handler else {
+                    // Parser should already enforce that v-on without an argument only accepts Expr
+                    let Some(ArrowFunctionBody::Expr(ref expr)) = v_on_directive.handler else {
                         ctx.errors
                             .push(TransformError::TemplateError(TemplateError {
                                 kind: TemplateErrorKind::VOnNoExpression,
@@ -778,7 +781,7 @@ pub fn build_props(
                     let mut to_handlers_args = Vec::with_capacity(2);
                     to_handlers_args.push(JsChildNode::ExpressionNode(Box::new(
                         ExpressionNode::SimpleExpression(SimpleExpressionNode {
-                            ast: exp.to_owned(),
+                            ast: expr.to_owned(),
                             is_static: false,
                             const_type: ConstantTypes::NotConstant,
                             is_handler_key: false,
@@ -840,15 +843,15 @@ pub fn build_props(
         // Skip v-is
 
         if let Some(ref v_html) = directives.v_html {
-            transform_directive!(transform_v_html, v_html);
+            transform_directive!(transform_v_html, &v_html.value);
         }
 
         if let Some(ref v_text) = directives.v_text {
-            transform_directive!(transform_v_text, v_text);
+            transform_directive!(transform_v_text, &v_text.value);
         }
 
         if let Some(ref v_show) = directives.v_show {
-            transform_directive!(transform_v_show, v_show);
+            transform_directive!(transform_v_show, &v_show.value);
         }
 
         for v_model in directives.v_model.iter() {
@@ -1984,6 +1987,7 @@ mod tests {
         element.starting_tag.attributes.push(attribute);
         element.starting_tag.directives = Some(Box::new(VueDirectives {
             v_for: Some(VForDirective {
+                spans: None,
                 parse_result: Box::new(ForParseResult {
                     source: js("l"),
                     value: pat("i"),

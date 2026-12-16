@@ -723,6 +723,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "enum-as-inner"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "enum_dispatch"
 version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -932,6 +944,7 @@ dependencies = [
 name = "fervid_core"
 version = "0.2.0"
 dependencies = [
+ "enum-as-inner",
  "flagset",
  "fxhash",
  "phf 0.14.0",
@@ -1004,11 +1017,14 @@ name = "fervid_parser"
 version = "0.2.0"
 dependencies = [
  "fervid_core",
+ "fxhash",
+ "memchr",
  "swc_core",
  "swc_ecma_lexer",
  "swc_ecma_parser 48.0.0",
  "swc_html_ast 28.0.0",
  "swc_html_parser",
+ "swc_html_utils",
 ]
 
 [[package]]
@@ -2931,6 +2947,7 @@ dependencies = [
  "swc_common 28.0.0",
  "swc_ecma_ast 31.0.0",
  "swc_ecma_transforms_base",
+ "swc_ecma_utils",
  "swc_ecma_visit",
 ]
 

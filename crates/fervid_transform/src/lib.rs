@@ -35,7 +35,7 @@ pub fn transform_sfc(
     let mut transform_result = transform_and_record_scripts(
         &mut ctx,
         sfc_descriptor.script_setup,
-        sfc_descriptor.script_legacy,
+        sfc_descriptor.script_options,
         errors,
     );
 
@@ -43,7 +43,11 @@ pub fn transform_sfc(
     let mut template_block = None;
     if let Some(mut template) = sfc_descriptor.template {
         transform_and_record_template(&mut template, &mut ctx);
-        if !template.roots.is_empty() {
+        if template
+            .content
+            .as_inline()
+            .is_some_and(|roots| !roots.is_empty())
+        {
             template_block = Some(template);
         }
 
@@ -103,12 +107,12 @@ impl TransformSfcContext {
             .as_ref()
             .is_some_and(recognize_lang)
             || sfc_descriptor
-                .script_legacy
+                .script_options
                 .as_ref()
                 .is_some_and(recognize_lang);
 
         // Set inline flag in `BindingsHelper`
-        if bindings_helper.is_prod && sfc_descriptor.script_setup.is_some() {
+        if options.inline_template {
             bindings_helper.template_generation_mode = TemplateGenerationMode::Inline;
         }
 

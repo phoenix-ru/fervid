@@ -69,9 +69,9 @@ pub fn pre_track_slot_scopes(
 
     ctx.directive_scopes.v_slot += 1;
 
-    if let Some(v_slot_value) = v_slot.value.as_ref() {
-        let scope = &mut ctx.bindings_helper.template_scopes[new_scope_to_use as usize];
-        collect_pattern_bindings(v_slot_value, scope);
+    let scope = &mut ctx.bindings_helper.template_scopes[new_scope_to_use as usize];
+    for param in &v_slot.value {
+        collect_pattern_bindings(param, scope);
     }
 
     state.slot_scopes = Some(parent_scope);
@@ -241,16 +241,13 @@ pub fn build_slots(node: &ElementNode, ctx: &mut TransformSfcContext) -> Slots {
 
         // check if this slot is conditional (v-if/v-for)
         let v_if = slot_element_directives.v_if.as_ref();
-        let v_else = slot_element_directives
-            .v_else_if
-            .as_ref()
-            .map(|_| ())
-            .or(slot_element_directives.v_else.map(|_| ()));
+        let has_else =
+            slot_element_directives.v_else_if.is_some() || slot_element_directives.v_else.is_some();
         if let Some(condition) = v_if {
             has_dynamic_slots = true;
             dynamic_slots.push(DynamicSlot::Conditional(DynamicSlotConditional {
                 if_slot: ConditionalDynamicSlot {
-                    condition: condition.to_owned(),
+                    condition: condition.value.clone(),
                     slot: build_dynamic_slot(
                         slot_name,
                         slot_props,
@@ -263,7 +260,7 @@ pub fn build_slots(node: &ElementNode, ctx: &mut TransformSfcContext) -> Slots {
             }));
             conditional_branch_index += 1;
             continue;
-        } else if v_else.is_some() {
+        } else if has_else {
             // find adjacent v-if
             let mut j = i;
             let mut prev = None;
@@ -290,10 +287,11 @@ pub fn build_slots(node: &ElementNode, ctx: &mut TransformSfcContext) -> Slots {
                 let slot =
                     build_dynamic_slot(slot_name, slot_props, i, Some(conditional_branch_index));
 
-                if let Some(condition) = slot_element_directives.v_else_if.clone() {
-                    conditional
-                        .else_if_slots
-                        .push(ConditionalDynamicSlot { condition, slot });
+                if let Some(directive) = &slot_element_directives.v_else_if {
+                    conditional.else_if_slots.push(ConditionalDynamicSlot {
+                        condition: directive.value.clone(),
+                        slot,
+                    });
                 } else {
                     conditional.else_slot = Some(slot);
                 }
@@ -383,7 +381,7 @@ pub fn build_slots(node: &ElementNode, ctx: &mut TransformSfcContext) -> Slots {
 
 fn build_dynamic_slot(
     name: StrOrExpr,
-    props: Option<Box<Pat>>,
+    props: Vec<Pat>,
     slot_template_index: usize,
     key: Option<usize>,
 ) -> DynamicSlotBuild {
@@ -407,7 +405,7 @@ fn build_default_slot_property(
     slots_properties.push(SlotBuild {
         name: fervid_atom!("default").into(),
         // This function is called for implicit default slot
-        props: None,
+        props: Vec::new(),
         source: SlotSource::ImplicitDefaultSlot(children),
     });
 }

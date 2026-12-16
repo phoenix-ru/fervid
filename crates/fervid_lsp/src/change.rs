@@ -5,7 +5,7 @@ use crate::{
     structs::{Backend, DocumentAnalysis, TextDocumentItem},
 };
 use fervid_core::{SfcDescriptor, compute_scope_id};
-use fervid_parser::{ParseError, SfcParser};
+use fervid_parser::{ParseError, SwcHtmlSfcParser};
 use fervid_transform::{TransformSfcOptions, transform_sfc};
 use ropey::Rope;
 use swc_core::common::Spanned;
@@ -62,6 +62,7 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
             let transform_options = TransformSfcOptions {
                 is_prod: true,
                 is_ce: false,
+                inline_template: sfc.script_setup.is_some(),
                 props_destructure: fervid_transform::PropsDestructureConfig::True,
                 scope_id: &file_hash,
                 filename: &uri_key,
@@ -123,7 +124,7 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
 fn parse(input: &str) -> (Option<SfcDescriptor>, Vec<ParseError>) {
     let mut sfc_parsing_errors = Vec::new();
 
-    let mut parser = SfcParser::new(input, &mut sfc_parsing_errors);
+    let mut parser = SwcHtmlSfcParser::new(input, &mut sfc_parsing_errors);
     let sfc = match parser.parse_sfc() {
         Ok(sfc) => Some(sfc),
         Err(e) => {

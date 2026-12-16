@@ -1,4 +1,5 @@
 use fervid_core::{AttributeOrBinding, ElementNode, Node, StrOrExpr};
+use swc_core::ecma::ast::ArrowFunctionBody;
 
 use crate::{
     TransformSfcContext,
@@ -55,7 +56,7 @@ fn transform_element_expressions(
                 // Do not process exp if this is v-on:arg - we need special handling
                 // for wrapping inline statements.
                 if dir.event.is_none()
-                    && let Some(handler) = &mut dir.handler
+                    && let Some(ArrowFunctionBody::Expr(handler)) = &mut dir.handler
                 {
                     ctx.bindings_helper.transform_expr(handler, scope_to_use);
                 }
@@ -68,8 +69,9 @@ fn transform_element_expressions(
     if let Some(ref mut directives) = element.starting_tag.directives {
         macro_rules! maybe_transform {
             ($key: ident) => {
-                if let Some(ref mut expr) = directives.$key {
-                    ctx.bindings_helper.transform_expr(expr, scope_to_use);
+                if let Some(ref mut directive) = directives.$key {
+                    ctx.bindings_helper
+                        .transform_expr(&mut directive.value, scope_to_use);
                 }
             };
         }
@@ -84,9 +86,9 @@ fn transform_element_expressions(
                 ctx.bindings_helper
                     .transform_expr(slot_name_expr, scope_to_use);
             }
-            if let Some(ref mut v_slot_value) = v_slot.value {
+            if !v_slot.value.is_empty() {
                 ctx.bindings_helper
-                    .transform_pat(v_slot_value, scope_to_use);
+                    .transform_params(&mut v_slot.value, scope_to_use);
             }
         }
 

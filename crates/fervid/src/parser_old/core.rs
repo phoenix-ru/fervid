@@ -14,9 +14,9 @@ use super::attributes::parse_attributes;
 use super::ecma::{parse_js, parse_js_module};
 use super::html_utils::{TagKind, classify_element_kind, html_name, space0};
 use fervid_core::{
-    AttributeOrBinding, ElementKind, ElementNode, FervidAtom, Interpolation, Node, SfcCustomBlock,
-    SfcDescriptor, SfcScriptBlock, SfcScriptLang, SfcStyleBlock, SfcTemplateBlock, StartingTag,
-    fervid_atom,
+    AttributeOrBinding, ElementKind, ElementNode, ElementSpans, FervidAtom, Interpolation, Node,
+    SfcCustomBlock, SfcDescriptor, SfcScriptBlock, SfcScriptContent, SfcScriptLang, SfcStyleBlock,
+    SfcStyleContent, SfcTemplateBlock, SfcTemplateContent, StartingTag, fervid_atom,
 };
 
 /// Parses the Vue Single-File Component
@@ -82,11 +82,19 @@ fn parse_root_block<'a>(
 
     // Read custom blocks as raw text
     if !is_script && !is_template && !is_style {
+        let spans = ElementSpans {
+            open: DUMMY_SP,
+            name: DUMMY_SP,
+            close: None,
+            close_name: None,
+        };
         // Do not process anything if starting tag is self-closing
         if is_self_closing {
             out.custom_blocks.push(SfcCustomBlock {
+                name: starting_tag.tag_name.clone(),
                 starting_tag,
                 content: "".into(),
+                spans,
                 span: DUMMY_SP,
             });
 
@@ -98,8 +106,10 @@ fn parse_root_block<'a>(
         let (input, _end_tag) = parse_element_end_tag(input)?;
 
         out.custom_blocks.push(SfcCustomBlock {
+            name: starting_tag.tag_name.clone(),
             starting_tag,
-            content,
+            content: content.into(),
+            spans,
             span: DUMMY_SP,
         });
 
@@ -123,7 +133,8 @@ fn parse_root_block<'a>(
         if is_self_closing {
             out.template = Some(SfcTemplateBlock {
                 lang,
-                roots: Vec::new(),
+                content: SfcTemplateContent::Inline(Vec::new()),
+                content_span: DUMMY_SP,
                 span: DUMMY_SP, // TODO
             });
 
@@ -139,7 +150,8 @@ fn parse_root_block<'a>(
 
         out.template = Some(SfcTemplateBlock {
             lang,
-            roots: children,
+            content: SfcTemplateContent::Inline(children),
+            content_span: DUMMY_SP,
             span: DUMMY_SP, // TODO
         });
 
@@ -165,16 +177,18 @@ fn parse_root_block<'a>(
             ($content: expr) => {
                 if is_setup {
                     out.script_setup = Some(SfcScriptBlock {
-                        content: $content,
+                        content: SfcScriptContent::Inline($content),
                         lang,
                         is_setup,
+                        content_span: DUMMY_SP,
                         span: DUMMY_SP,
                     });
                 } else {
-                    out.script_legacy = Some(SfcScriptBlock {
-                        content: $content,
+                    out.script_options = Some(SfcScriptBlock {
+                        content: SfcScriptContent::Inline($content),
                         lang,
                         is_setup,
+                        content_span: DUMMY_SP,
                         span: DUMMY_SP,
                     })
                 }
@@ -239,9 +253,10 @@ fn parse_root_block<'a>(
 
     out.styles.push(SfcStyleBlock {
         lang,
-        content,
+        content: SfcStyleContent::Inline(content.into()),
         is_scoped,
         is_module,
+        content_span: DUMMY_SP,
         span: DUMMY_SP,
     });
 
@@ -299,6 +314,7 @@ fn parse_interpolation_node(input: &str) -> IResult<&str, Node> {
             template_scope: 0,
             patch_flag: false,
             span: DUMMY_SP,
+            spans: None,
         }),
     ))
 }
@@ -324,6 +340,8 @@ pub fn parse_element_node(input: &str) -> IResult<&str, Node> {
                 patch_hints: Default::default(),
                 span: DUMMY_SP, // TODO
                 codegen_node: None,
+                namespace: Default::default(),
+                spans: None,
             }),
         ));
     }
@@ -352,6 +370,8 @@ pub fn parse_element_node(input: &str) -> IResult<&str, Node> {
             patch_hints: Default::default(),
             span: DUMMY_SP, // TODO
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         }),
     ))
 }

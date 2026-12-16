@@ -39,8 +39,10 @@ describe('compiler: transform v-model', () => {
   })
 
   test('simple expression for textarea', () => {
-    const { code } = compileTemplate('<textarea v-model="model" />')
+    const { code, errors } = compileTemplate('<textarea v-model="model" />')
+    expect(errors).toEqual([])
     expect(code).toContain('_vModelText')
+    expect(code).not.toContain('</template>')
     expect(code).toMatchSnapshot()
   })
 

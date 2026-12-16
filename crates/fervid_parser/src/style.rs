@@ -1,9 +1,10 @@
-use fervid_core::{SfcStyleBlock, fervid_atom};
+use fervid_core::{SfcStyleBlock, SfcStyleContent, StaticStr, fervid_atom};
+use swc_core::common::DUMMY_SP;
 use swc_html_ast::{Child, Element};
 
-use crate::{ParseError, SfcParser, error::ParseErrorKind};
+use crate::{ParseError, SwcHtmlSfcParser, error::ParseErrorKind};
 
-impl SfcParser<'_, '_, '_> {
+impl SwcHtmlSfcParser<'_, '_, '_> {
     pub fn parse_sfc_style_element(&mut self, mut element: Element) -> Option<SfcStyleBlock> {
         // Find the attributes
         let mut lang = fervid_atom!("css");
@@ -28,10 +29,10 @@ impl SfcParser<'_, '_, '_> {
         let style_content = match element.children.pop() {
             Some(Child::Text(t)) => t,
             Some(_) => {
-                self.report_error(ParseError {
-                    kind: ParseErrorKind::UnexpectedNonRawTextContent,
-                    span: element.span,
-                });
+                self.report_error(ParseError::new(
+                    ParseErrorKind::UnexpectedNonRawTextContent,
+                    element.span,
+                ));
                 return None;
             }
             None if self.ignore_empty => {
@@ -40,9 +41,13 @@ impl SfcParser<'_, '_, '_> {
             None => {
                 return Some(SfcStyleBlock {
                     lang,
-                    content: fervid_atom!(""),
+                    content: SfcStyleContent::Inline(StaticStr {
+                        value: fervid_atom!(""),
+                        span: DUMMY_SP,
+                    }),
                     is_scoped,
                     is_module,
+                    content_span: DUMMY_SP,
                     span: element.span,
                 });
             }
@@ -55,9 +60,13 @@ impl SfcParser<'_, '_, '_> {
 
         Some(SfcStyleBlock {
             lang,
-            content: style_content.data,
+            content: SfcStyleContent::Inline(StaticStr {
+                value: style_content.data,
+                span: style_content.span,
+            }),
             is_scoped,
             is_module,
+            content_span: style_content.span,
             span: style_content.span,
         })
     }
