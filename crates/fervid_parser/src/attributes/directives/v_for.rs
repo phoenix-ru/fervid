@@ -1,7 +1,12 @@
-use fervid_core::{ForParseResult, is_js_space};
+use std::ops::Range;
+
+use fervid_core::{DirectiveValueSpans, ForParseResult, VForDirective, is_js_space};
 use swc_core::{
-    common::{Span, comments::SingleThreadedComments},
-    ecma::ast::{AssignOp, AssignPat, Pat, RestPat},
+    common::{BytePos, Span, comments::SingleThreadedComments},
+    ecma::{
+        ast::{AssignOp, AssignPat, Pat, RestPat},
+        visit::VisitMutWith,
+    },
 };
 use swc_ecma_lexer::{
     Lexer, Parser, StringInput, Syntax,
@@ -15,7 +20,157 @@ use swc_ecma_lexer::{
     token::{IdentLike, Keyword, KnownIdent, Token, TokenAndSpan, Word},
 };
 
-use crate::{ParseError, error::ParseErrorKind};
+use crate::{
+    DirectiveKind, ParseContext, ParseError,
+    attributes::directives::directive::{ParsedArgument, ParsedDirectiveName},
+    decode::{DecodeContext, decode_run},
+    error::ParseErrorKind,
+    expression::js_trim,
+    remap::{RemapSpans, remap_error_span},
+    structs::{LocatedAttribute, ParseResult, SfcParser},
+};
+
+impl SfcParser<'_> {
+    /// Parses v-for directive
+    pub(crate) fn parse_v_for(
+        &mut self,
+        attr: &LocatedAttribute,
+        parsed_name: &ParsedDirectiveName,
+        argument: Option<ParsedArgument>,
+        modifiers: &[Range<usize>],
+    ) -> ParseResult<Option<VForDirective>> {
+        let mut spans = self.create_directive_spans(
+            attr,
+            parsed_name,
+            argument.as_ref(),
+            modifiers,
+            None,
+            false,
+        );
+        let outer_span = spans.whole;
+
+        // Warn on unexpected directive argument or modifiers
+        self.warn_on_unused_argument(argument.as_ref(), DirectiveKind::For, outer_span);
+        self.warn_on_unused_modifiers(modifiers, DirectiveKind::For, outer_span);
+
+        let Some(content) = &attr.value_content else {
+            let inner_span = self.to_swc_span(attr.name.end, attr.name.end);
+            self.report_error(ParseError {
+                kind: ParseErrorKind::DirectiveMissingValue,
+                span: inner_span,
+                context: Some(ParseContext::DirectiveValue(DirectiveKind::For)),
+                outer_span: Some(outer_span),
+                inner_span: Some(inner_span),
+            });
+            return Ok(None);
+        };
+
+        // Trim and compute spans
+        let trimmed = js_trim(self.src, content.clone());
+        let inner_span = self.to_swc_span(trimmed.start, trimmed.end);
+        let content_span = self.to_swc_span(content.start, content.end);
+        spans.value = Some(DirectiveValueSpans {
+            syntax: attr
+                .value_outer
+                .as_ref()
+                .map_or(content_span, |v| self.to_swc_span(v.start, v.end)),
+            content: content_span,
+            trimmed: inner_span,
+        });
+
+        // Decode value
+        let Some(decoded) = decode_run(self.src, trimmed.clone(), DecodeContext::Attribute, false)
+        else {
+            // Decode only fails on invalid ranges - this is an invariant break
+            return Err(ParseError {
+                kind: ParseErrorKind::InvalidSourceRange,
+                span: inner_span,
+                context: Some(ParseContext::DirectiveValue(DirectiveKind::For)),
+                outer_span: Some(outer_span),
+                inner_span: Some(inner_span),
+            });
+        };
+
+        // Check that value is not empty and not all whitespace
+        // (e.g. `&nbsp;` decodes to whitespace)
+        if decoded.as_str().chars().all(is_js_space) {
+            self.report_error(ParseError {
+                kind: ParseErrorKind::DirectiveMissingValue,
+                span: inner_span,
+                context: Some(ParseContext::DirectiveValue(DirectiveKind::For)),
+                outer_span: Some(outer_span),
+                inner_span: Some(inner_span),
+            });
+            return Ok(None);
+        }
+
+        let needs_remap = !decoded.is_borrowed();
+        let decoded_span = if needs_remap {
+            Span::new(BytePos(0), BytePos(decoded.as_str().len() as u32))
+        } else {
+            inner_span
+        };
+
+        // TODO Comments - correct or can be reused somehow? What to do next with them?
+        let comments = SingleThreadedComments::default();
+        let mut value_errors = Vec::new();
+        let parsed_result =
+            parse_v_for(decoded.as_str(), decoded_span, &comments, &mut value_errors);
+
+        // Remap and report recovered errors
+        if !value_errors.is_empty() {
+            if needs_remap {
+                for error in value_errors.iter_mut() {
+                    remap_error_span(error, &decoded, self.base);
+                }
+            }
+            self.report_inner_errors(
+                ParseContext::DirectiveValue(DirectiveKind::For),
+                outer_span,
+                Some(inner_span),
+                value_errors,
+            );
+        }
+
+        let mut parsed = match parsed_result {
+            Ok(value) => value,
+            Err(mut e) => {
+                if needs_remap {
+                    remap_error_span(&mut e, &decoded, self.base);
+                }
+
+                self.report_inner_errors(
+                    ParseContext::DirectiveValue(DirectiveKind::For),
+                    outer_span,
+                    Some(inner_span),
+                    [e],
+                );
+                return Ok(None);
+            }
+        };
+
+        // Remap value
+        if needs_remap {
+            let mut remap = RemapSpans::new(&decoded, self.base);
+            parsed.source.visit_mut_with(&mut remap);
+            parsed.value.visit_mut_with(&mut remap);
+
+            if let Some(key) = parsed.key.as_mut() {
+                key.visit_mut_with(&mut remap);
+            }
+            if let Some(index) = parsed.index.as_mut() {
+                index.visit_mut_with(&mut remap);
+            }
+        }
+
+        Ok(Some(VForDirective {
+            parse_result: Box::new(parsed),
+            patch_flags: Default::default(),
+            span: outer_span,
+            spans: Some(Box::new(spans.into())),
+        }))
+    }
+}
 
 pub fn parse_v_for(
     raw: &str,

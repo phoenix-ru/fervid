@@ -1,6 +1,7 @@
 mod custom_directive;
 mod directive;
 mod simple_directives;
+mod v_bind;
 mod v_for;
 mod v_model;
 mod v_on;
