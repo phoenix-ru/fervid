@@ -42,8 +42,10 @@ impl SfcParser<'_> {
             false,
         );
 
-        // Modifiers are syntax error
-        self.reject_modifiers(modifiers, DirectiveKind::Slot, spans.whole);
+        // Warn on syntax like that: `#[name].unused`,
+        // because only static slot (`#foo.bar`) includes dot into its name,
+        // the dynamic argument will skip modifiers
+        self.warn_on_unused_modifiers(modifiers, DirectiveKind::Slot, spans.whole);
 
         let value = match self.parse_v_slot_value(attr, &mut spans)? {
             SlotValueParseResult::Empty => Vec::new(),
@@ -232,7 +234,7 @@ impl SfcParser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use fervid_core::{StrOrExpr, VSlotDirective};
+    use fervid_core::{Node, StrOrExpr, VSlotDirective};
     use swc_core::ecma::ast::Pat;
 
     use super::super::test_utils::{
@@ -337,6 +339,38 @@ mod tests {
     }
 
     #[test]
+    fn static_slot_names_preserve_dots() {
+        for name in ["#default.foo", "v-slot:default.foo"] {
+            let source = format!("<template><Child {name}/></template>");
+            let parsed = crate::parse_sfc(&source).expect("valid dotted slot name");
+            assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+            let template = parsed.descriptor.template.expect("template");
+            let [Node::Element(child)] = template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .as_slice()
+            else {
+                panic!("expected Child");
+            };
+            let slot = child
+                .starting_tag
+                .directives
+                .as_ref()
+                .and_then(|directives| directives.v_slot.as_ref())
+                .expect("slot directive");
+            assert!(matches!(
+                &slot.slot_name,
+                Some(StrOrExpr::Str(name)) if name.value == "default.foo"
+            ));
+            let spans = slot.spans.as_ref().expect("located slot syntax");
+            let argument = spans.argument.as_ref().expect("slot argument");
+            assert_eq!(at(&source, argument.content), "default.foo");
+            assert!(spans.modifiers.is_empty());
+        }
+    }
+
+    #[test]
     fn slot_carries_located_syntax() {
         let source = r#"<template><Child #[slot.name]=" { item } "/></template>"#;
         let outcome = parse(source);
@@ -362,19 +396,37 @@ mod tests {
     }
 
     #[test]
-    fn slot_rejects_suffix_after_dynamic_argument() {
-        // A dynamic slot name must keep the whole expression inside brackets
-        for (name, kind) in [
-            (
-                "#[slot].name",
-                ParseErrorKind::DirectiveUnsupportedModifiers,
-            ),
-            ("#[slot.name].", ParseErrorKind::DirectiveSyntaxModifier),
-        ] {
-            let source = format!("<template><Child {name}/></template>");
-            let outcome = parse(&source);
-            assert_eq!(directive_diags(&outcome), [(DirectiveKind::Slot, kind)]);
-        }
+    fn slot_warns_about_unsupported_suffix_and_rejects_malformed_modifier() {
+        // Not valid here because `.name` is a modifier.
+        // vuejs-core has a bug here - it compiles as <slot content><anything after>,
+        // so for this input it becomes `slot.name`, but ...
+        let source = "<template><Child #[slot].name/></template>";
+        let outcome = parse(source);
+        assert!(outcome.hard_error.is_none());
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+        let [warning] = outcome.warnings.as_slice() else {
+            panic!("expected one modifier warning, got {:?}", outcome.warnings);
+        };
+        assert_eq!(warning.kind, ParseErrorKind::DirectiveUnsupportedModifiers);
+        assert_eq!(at(source, warning.span), ".name");
+        let slot = element(&outcome)
+            .starting_tag
+            .directives
+            .as_ref()
+            .and_then(|directives| directives.v_slot.as_ref())
+            .expect("slot directive");
+        assert!(matches!(
+            &slot.slot_name,
+            Some(StrOrExpr::Expr(expr)) if expr.as_ident().is_some_and(|id| id.sym == "slot")
+        ));
+
+        // ... for this input it becomes `slot.name.` which is obviously not valid JS
+        let outcome = parse("<template><Child #[slot.name]./></template>");
+        assert_eq!(
+            directive_diags(&outcome),
+            [(DirectiveKind::Slot, ParseErrorKind::DirectiveSyntaxModifier)]
+        );
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
     }
 
     #[test]

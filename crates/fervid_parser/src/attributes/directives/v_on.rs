@@ -55,10 +55,10 @@ impl SfcParser<'_> {
             false,
         );
 
-        // Prevent the following case: `v-on.stop="listeners"`, as modifiers here
+        // Warn on the following case: `v-on.stop="listeners"`, as modifiers here
         // do not actually make it to the generated code.
         if argument.is_none() {
-            self.reject_modifiers(modifiers, DirectiveKind::On, spans.whole);
+            self.warn_on_unused_modifiers(modifiers, DirectiveKind::On, spans.whole);
         }
 
         let mut handler = None;

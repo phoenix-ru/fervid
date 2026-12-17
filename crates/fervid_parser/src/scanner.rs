@@ -28,6 +28,7 @@ impl<'s> SfcParser<'s> {
             base,
             options,
             errors: Vec::new(),
+            warnings: Vec::new(),
             comments: Vec::new(),
             script_comments: Vec::new(),
             interpolation_comments: Vec::new(),
@@ -96,6 +97,10 @@ impl<'s> SfcParser<'s> {
     /// already has all the necessary context attached to it
     pub(crate) fn report_error(&mut self, error: ParseError) {
         self.errors.push(error);
+    }
+
+    pub(crate) fn warn(&mut self, warning: ParseError) {
+        self.warnings.push(warning);
     }
 
     /// Reports multiple errors originating from a "low knowledge"

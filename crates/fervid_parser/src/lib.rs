@@ -35,8 +35,8 @@ pub use fervid_core::Namespace;
 pub use template::HARD_MAX_DEPTH;
 
 /// Parses an SFC, recovering where possible.
-/// Returns `Ok` only when there were no errors.
-/// Returns `Err` otherwise with the partial result and all diagnostics.
+/// Returns `Ok` when there were no errors, even if there were warnings.
+/// Returns `Err` otherwise with errors and the partial result, including warnings.
 pub fn parse_sfc(source: &str) -> Result<ParsedSfc, SfcParseFailure> {
     parse_sfc_with_options(source, &SfcParseOptions::default())
 }
@@ -64,6 +64,7 @@ pub fn parse_sfc_with_options(
     let stopped_by = cursor.parse_sfc_into(&mut descriptor).err();
     let parsed = ParsedSfc {
         descriptor,
+        warnings: cursor.warnings,
         comments: cursor.comments,
         script_comments: cursor.script_comments,
         interpolation_comments: cursor.interpolation_comments,
@@ -107,6 +108,7 @@ pub(crate) mod tests {
         pub script_comments: Vec<SfcScriptComments>,
         pub interpolation_comments: Vec<SfcInterpolationComments>,
         pub diagnostics: Vec<ParseError>,
+        pub warnings: Vec<ParseError>,
         pub hard_error: Option<ParseError>,
     }
 
@@ -124,6 +126,7 @@ pub(crate) mod tests {
             script_comments: parsed.script_comments,
             interpolation_comments: parsed.interpolation_comments,
             diagnostics,
+            warnings: parsed.warnings,
             hard_error,
         }
     }

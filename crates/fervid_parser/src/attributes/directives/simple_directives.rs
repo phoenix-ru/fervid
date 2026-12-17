@@ -20,8 +20,8 @@ impl SfcParser<'_> {
         let mut spans = self.create_simple_directive_spans(attr, None);
         let outer_span = spans.whole;
 
-        self.reject_argument(argument, kind.clone(), outer_span);
-        self.reject_modifiers(modifiers, kind.clone(), outer_span);
+        self.warn_on_unused_argument(argument, kind.clone(), outer_span);
+        self.warn_on_unused_modifiers(modifiers, kind.clone(), outer_span);
 
         let Some((trimmed, value_spans)) = self.directive_value(attr) else {
             self.report_error(ParseError {
@@ -71,13 +71,13 @@ impl SfcParser<'_> {
         modifiers: &[Range<usize>],
     ) -> NameOnlyDirective {
         let outer = self.to_swc_span(attr.whole.start, attr.whole.end);
-        self.reject_argument(argument, kind.clone(), outer);
-        self.reject_modifiers(modifiers, kind.clone(), outer);
+        self.warn_on_unused_argument(argument, kind.clone(), outer);
+        self.warn_on_unused_modifiers(modifiers, kind.clone(), outer);
 
         if let Some(content) = &attr.value_content {
             let value = attr.value_outer.as_ref().unwrap_or(content);
             let span = self.to_swc_span(value.start, value.end);
-            self.report_error(ParseError {
+            self.warn(ParseError {
                 kind: ParseErrorKind::DirectiveUnsupportedValue,
                 span,
                 context: Some(ParseContext::DirectiveValue(kind)),
@@ -112,7 +112,7 @@ mod tests {
     };
 
     use super::super::test_utils::{at, directive_diags, element, parse};
-    use super::{DirectiveKind, ParseErrorKind};
+    use super::{DirectiveKind, ParseContext, ParseErrorKind};
 
     #[test]
     fn v_pre_keeps_v_model_as_a_literal_attribute() {
@@ -208,9 +208,43 @@ mod tests {
     }
 
     #[test]
-    fn name_only_directives_keep_the_head_and_diagnose_rejected_parts() {
+    fn unused_directive_arguments_warn_without_failing_parsing() {
+        for (binding, kind, argument) in [
+            (r#"v-html:arg="html""#, DirectiveKind::Html, "arg"),
+            (r#"v-text:arg="text""#, DirectiveKind::Text, "arg"),
+            (
+                r#"v-show:[sideEffect()]="visible""#,
+                DirectiveKind::Show,
+                "[sideEffect()]",
+            ),
+            (r#"v-memo:arg="[value]""#, DirectiveKind::Memo, "arg"),
+            (r#"v-if:arg="ok""#, DirectiveKind::If, "arg"),
+            (r#"v-else-if:arg="ok""#, DirectiveKind::ElseIf, "arg"),
+            (r#"v-for:arg="item in items""#, DirectiveKind::For, "arg"),
+            ("v-else:arg", DirectiveKind::Else, "arg"),
+            ("v-once:arg", DirectiveKind::Once, "arg"),
+            ("v-cloak:arg", DirectiveKind::Cloak, "arg"),
+        ] {
+            let source = format!("<template><p {binding}/></template>");
+            let parsed = crate::parse_sfc(&source).expect("unused argument is non-blocking");
+            let [warning] = parsed.warnings.as_slice() else {
+                panic!("{binding}: expected one warning, got {:?}", parsed.warnings);
+            };
+            assert_eq!(warning.kind, ParseErrorKind::DirectiveUnsupportedArgument);
+            assert_eq!(warning.context, Some(ParseContext::DirectiveArgument(kind)));
+            assert_eq!(at(&source, warning.span), argument);
+            assert_eq!(
+                at(&source, warning.outer_span.expect("directive span")),
+                binding
+            );
+        }
+    }
+
+    #[test]
+    fn name_only_directives_keep_the_head_and_warn_about_unused_parts() {
         let source = r#"<template><p v-else:arg.mod="value" v-once="" v-cloak/></template>"#;
         let outcome = parse(source);
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
         let directives = element(&outcome).starting_tag.directives.as_ref().unwrap();
         assert_eq!(
             at(source, directives.v_else.as_ref().unwrap().name_span),
@@ -224,8 +258,8 @@ mod tests {
             at(source, directives.v_cloak.as_ref().unwrap().name_span),
             "v-cloak"
         );
-        assert_eq!(outcome.diagnostics.len(), 4);
-        for (diagnostic, (kind, part, whole)) in outcome.diagnostics.iter().zip([
+        assert_eq!(outcome.warnings.len(), 4);
+        for (warning, (kind, part, whole)) in outcome.warnings.iter().zip([
             (
                 ParseErrorKind::DirectiveUnsupportedArgument,
                 "arg",
@@ -247,23 +281,26 @@ mod tests {
                 r#"v-once="""#,
             ),
         ]) {
-            assert_eq!(diagnostic.kind, kind);
-            assert_eq!(at(source, diagnostic.span), part);
-            assert_eq!(at(source, diagnostic.outer_span.unwrap()), whole);
+            assert_eq!(warning.kind, kind);
+            assert_eq!(at(source, warning.span), part);
+            assert_eq!(at(source, warning.outer_span.unwrap()), whole);
         }
     }
 
     #[test]
-    fn v_pre_rejects_a_value_without_changing_suppression() {
+    fn v_pre_warns_about_a_value_without_changing_suppression() {
         let source = r#"<template><p v-pre="" :title="not +">{{ literal }}</p></template>"#;
         let outcome = parse(source);
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+        let [warning] = outcome.warnings.as_slice() else {
+            panic!("expected one value warning, got {:?}", outcome.warnings);
+        };
+        assert_eq!(warning.kind, ParseErrorKind::DirectiveUnsupportedValue);
         assert_eq!(
-            directive_diags(&outcome),
-            [(
-                DirectiveKind::Pre,
-                ParseErrorKind::DirectiveUnsupportedValue
-            )]
+            warning.context,
+            Some(ParseContext::DirectiveValue(DirectiveKind::Pre))
         );
+        assert_eq!(at(source, warning.span), r#""""#);
         let element = element(&outcome);
         let marker = element
             .starting_tag

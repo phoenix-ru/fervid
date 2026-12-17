@@ -10,7 +10,7 @@ use fervid_transform::{TransformSfcOptions, transform_sfc};
 use ropey::Rope;
 use swc_core::common::{Span, Spanned};
 use tokio::task;
-use tower_lsp::lsp_types::{Diagnostic, Range};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
 pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
     let uri_key = params.uri.to_string();
@@ -20,21 +20,11 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
     backend.document_map.insert(uri_key.clone(), rope.clone());
 
     // 2. Parse SFC (sync) and publish diagnostics immediately
-    let (sfc_opt, sfc_parsing_errors) = parse(params.text);
-
-    let diagnostics = sfc_parsing_errors
-        .into_iter()
-        .filter_map(|parse_error| {
-            Some(Diagnostic::new_simple(
-                span_to_range(parse_error.span, &rope)?,
-                parse_error.kind.to_string(),
-            ))
-        })
-        .collect::<Vec<_>>();
+    let (sfc_opt, mut diagnostics) = parse(params.text, &rope);
 
     backend
         .client
-        .publish_diagnostics(params.uri.clone(), diagnostics, params.version)
+        .publish_diagnostics(params.uri.clone(), diagnostics.clone(), params.version)
         .await;
 
     // 3.1. If parse failed, do NOT overwrite previous ast/analysis
@@ -85,15 +75,15 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
         };
 
         if !transform_errors.is_empty() {
-            let diagnostics = transform_errors
-                .into_iter()
-                .filter_map(|transform_error| {
-                    Some(Diagnostic::new_simple(
-                        span_to_range(transform_error.span(), &rope)?,
-                        transform_error.to_string(),
-                    ))
+            // Publishing replaces the previous diagnostics, including parser warnings
+            diagnostics.extend(transform_errors.into_iter().filter_map(|error| {
+                Some(Diagnostic {
+                    range: span_to_range(error.span(), &rope)?,
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    message: error.to_string(),
+                    ..Diagnostic::default()
                 })
-                .collect::<Vec<_>>();
+            }));
 
             client
                 .publish_diagnostics(params.uri.clone(), diagnostics, params.version)
@@ -113,14 +103,33 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
     });
 }
 
-fn parse(input: &str) -> (Option<SfcDescriptor>, Vec<ParseError>) {
-    match parse_sfc(input) {
-        Ok(parsed) => (Some(parsed.descriptor), Vec::new()),
+fn parse(input: &str, rope: &Rope) -> (Option<SfcDescriptor>, Vec<Diagnostic>) {
+    let (descriptor, errors, warnings) = match parse_sfc(input) {
+        Ok(parsed) => (Some(parsed.descriptor), Vec::new(), parsed.warnings),
         Err(mut failure) => {
             failure.diagnostics.extend(failure.stopped_by);
-            (None, failure.diagnostics)
+            (None, failure.diagnostics, failure.partial.warnings)
         }
-    }
+    };
+
+    let diagnostic = |error: ParseError, severity| {
+        Some(Diagnostic {
+            range: span_to_range(error.span, rope)?,
+            severity: Some(severity),
+            message: error.kind.to_string(),
+            ..Diagnostic::default()
+        })
+    };
+    let diagnostics = errors
+        .into_iter()
+        .filter_map(|error| diagnostic(error, DiagnosticSeverity::ERROR))
+        .chain(
+            warnings
+                .into_iter()
+                .filter_map(|warning| diagnostic(warning, DiagnosticSeverity::WARNING)),
+        )
+        .collect();
+    (descriptor, diagnostics)
 }
 
 fn span_to_range(span: Span, rope: &Rope) -> Option<Range> {
@@ -145,30 +154,65 @@ mod tests {
     #[test]
     fn recoverable_error_uses_utf16_columns_and_blocks_transform() {
         let source = "<template>\n  😀<div v-html/>\n</template>";
-        let (descriptor, errors) = parse(source);
+        let (descriptor, errors) = parse(source, &Rope::from_str(source));
         assert!(descriptor.is_none());
         let [error] = errors.as_slice() else {
             panic!("expected one parser diagnostic, got {errors:?}");
         };
-        assert_eq!(error.kind, ParseErrorKind::DirectiveMissingValue);
         assert_eq!(
-            span_to_range(error.span, &Rope::from_str(source)),
-            Some(Range::new(Position::new(1, 9), Position::new(1, 15)))
+            error.message,
+            ParseErrorKind::DirectiveMissingValue.to_string()
+        );
+        assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(
+            error.range,
+            Range::new(Position::new(1, 9), Position::new(1, 15))
         );
     }
 
     #[test]
-    fn stopping_error_keeps_earlier_diagnostics() {
-        let (descriptor, errors) = parse("<template/><template/><style lang=\"unfinished");
+    fn warning_uses_utf16_columns_without_blocking_transform() {
+        let source = "<template>\n  😀<div :id.typo=\"id\"/>\n</template>";
+        let (descriptor, diagnostics) = parse(source, &Rope::from_str(source));
+        assert!(descriptor.is_some());
+        let [warning] = diagnostics.as_slice() else {
+            panic!("expected one parser warning, got {diagnostics:?}");
+        };
+        assert_eq!(
+            warning.message,
+            ParseErrorKind::VBindUnknownModifier.to_string()
+        );
+        assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(
+            warning.range,
+            Range::new(Position::new(1, 13), Position::new(1, 17))
+        );
+    }
+
+    #[test]
+    fn stopping_error_keeps_earlier_errors_and_warnings() {
+        let source =
+            "<template><div :id.typo=\"id\"/></template><template/><style lang=\"unfinished";
+        let (descriptor, diagnostics) = parse(source, &Rope::from_str(source));
         assert!(descriptor.is_none());
         assert_eq!(
-            errors
+            diagnostics
                 .into_iter()
-                .map(|error| error.kind)
+                .map(|diagnostic| (diagnostic.message, diagnostic.severity))
                 .collect::<Vec<_>>(),
             [
-                ParseErrorKind::DuplicateTemplate,
-                ParseErrorKind::UnexpectedEof
+                (
+                    ParseErrorKind::DuplicateTemplate.to_string(),
+                    Some(DiagnosticSeverity::ERROR),
+                ),
+                (
+                    ParseErrorKind::UnexpectedEof.to_string(),
+                    Some(DiagnosticSeverity::ERROR),
+                ),
+                (
+                    ParseErrorKind::VBindUnknownModifier.to_string(),
+                    Some(DiagnosticSeverity::WARNING),
+                ),
             ]
         );
     }

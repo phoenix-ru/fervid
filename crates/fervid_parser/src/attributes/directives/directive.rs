@@ -387,6 +387,7 @@ impl SfcParser<'_> {
         })
     }
 
+    // TODO: Move to its own module
     fn parse_v_bind(
         &mut self,
         attr: &LocatedAttribute,
@@ -397,15 +398,41 @@ impl SfcParser<'_> {
         let mut is_camel = false;
         let mut is_prop = parsed_name.prop_prefix;
         let mut is_attr = false;
+        let outer_span = self.to_swc_span(attr.whole.start, attr.whole.end);
         for modifier in modifiers {
-            match self.slice_or_error(modifier.start, modifier.end)? {
-                "camel" => is_camel = true,
-                "prop" => is_prop = true,
-                "attr" => is_attr = true,
-
-                // TODO: Produce diagnostics of unused modifiers
-                _ => {}
-            }
+            let name = self.slice_or_error(modifier.start, modifier.end)?;
+            let known = match name {
+                "camel" => {
+                    is_camel = true;
+                    true
+                }
+                "prop" => {
+                    is_prop = true;
+                    true
+                }
+                "attr" => {
+                    is_attr = true;
+                    true
+                }
+                _ => false,
+            };
+            let kind = if argument.is_none() {
+                // `v-bind.attr` is really unused, regardless if it is known
+                ParseErrorKind::VBindUnusedArgumentlessModifier
+            } else if !known {
+                // Unknown modifier, only the 3 above are supported
+                ParseErrorKind::VBindUnknownModifier
+            } else {
+                continue;
+            };
+            let modifier_span = self.to_swc_span(modifier.start, modifier.end);
+            self.warn(ParseError {
+                kind,
+                span: modifier_span,
+                context: Some(ParseContext::DirectiveModifier(DirectiveKind::Bind)),
+                outer_span: Some(outer_span),
+                inner_span: Some(modifier_span),
+            });
         }
 
         let mut spans = self.create_directive_spans(
@@ -496,7 +523,7 @@ impl SfcParser<'_> {
             is_camel,
             is_prop,
             is_attr,
-            span: self.to_swc_span(attr.whole.start, attr.whole.end),
+            span: outer_span,
             const_type: ConstantTypes::NotConstant,
             spans: Some(Box::new(spans)),
         })))
@@ -520,8 +547,8 @@ impl SfcParser<'_> {
         let outer_span = spans.whole;
 
         // Report errors on unexpected directive parts
-        self.reject_argument(argument.as_ref(), DirectiveKind::For, outer_span);
-        self.reject_modifiers(modifiers, DirectiveKind::For, outer_span);
+        self.warn_on_unused_argument(argument.as_ref(), DirectiveKind::For, outer_span);
+        self.warn_on_unused_modifiers(modifiers, DirectiveKind::For, outer_span);
 
         let Some(content) = &attr.value_content else {
             let inner_span = self.to_swc_span(attr.name.end, attr.name.end);
@@ -719,8 +746,8 @@ impl SfcParser<'_> {
         });
     }
 
-    /// Rejects argument if it was present
-    pub(crate) fn reject_argument(
+    /// Warn when the directive has an argument which will be skipped
+    pub(crate) fn warn_on_unused_argument(
         &mut self,
         argument: Option<&ParsedArgument>,
         directive_kind: DirectiveKind,
@@ -730,7 +757,7 @@ impl SfcParser<'_> {
             return;
         };
 
-        self.report_error(ParseError {
+        self.warn(ParseError {
             kind: ParseErrorKind::DirectiveUnsupportedArgument,
             span: argument.spans.outer,
             context: Some(ParseContext::DirectiveArgument(directive_kind)),
@@ -739,8 +766,8 @@ impl SfcParser<'_> {
         });
     }
 
-    /// Rejects modifiers if they were present
-    pub(crate) fn reject_modifiers(
+    /// Warn when directive has modifiers which will be skipped
+    pub(crate) fn warn_on_unused_modifiers(
         &mut self,
         modifiers: &[Range<usize>],
         directive_kind: DirectiveKind,
@@ -753,7 +780,7 @@ impl SfcParser<'_> {
         // Subtract 1 here for the first modifier `.`
         let inner_span = self.to_swc_span(first.start - 1, last.end);
 
-        self.report_error(ParseError {
+        self.warn(ParseError {
             kind: ParseErrorKind::DirectiveUnsupportedModifiers,
             span: inner_span,
             context: Some(ParseContext::DirectiveModifier(directive_kind)),
@@ -892,10 +919,65 @@ mod tests {
         test_parse_into_attr_or_binding,
     };
     use super::parse_directive_name;
-    use crate::ParseErrorKind;
     use crate::structs::DirectiveKind;
     use crate::tests::ParseInspection;
+    use crate::{ParseContext, ParseErrorKind, parse_sfc};
     use swc_ecma_parser::error::SyntaxError;
+
+    #[test]
+    fn v_bind_modifier_warnings_do_not_fail_parsing() {
+        let cases = [
+            (
+                r#":[key].camel.typo="value""#,
+                "typo",
+                ParseErrorKind::VBindUnknownModifier,
+            ),
+            (
+                r#"v-bind.camel="attrs""#,
+                "camel",
+                ParseErrorKind::VBindUnusedArgumentlessModifier,
+            ),
+            (
+                r#"v-bind.typo="attrs""#,
+                "typo",
+                ParseErrorKind::VBindUnusedArgumentlessModifier,
+            ),
+        ];
+        for (binding, modifier, kind) in cases {
+            let source = format!("<template><div {binding}/></template>");
+            let parsed = parse_sfc(&source).expect("warnings allow a successful parse");
+            let [warning] = parsed.warnings.as_slice() else {
+                panic!("{binding}: expected one warning, got {:?}", parsed.warnings);
+            };
+            assert_eq!(warning.kind, kind);
+            assert_eq!(at(&source, warning.span), modifier);
+            assert_eq!(warning.inner_span, Some(warning.span));
+            assert_eq!(
+                warning.context,
+                Some(ParseContext::DirectiveModifier(DirectiveKind::Bind)),
+            );
+            assert_eq!(
+                at(&source, warning.outer_span.expect("binding span")),
+                binding
+            );
+        }
+    }
+
+    #[test]
+    fn v_bind_modifier_warning_survives_parse_failure() {
+        let source = r#"<template><div :id.typo=""/></template>"#;
+        let failure = parse_sfc(source).expect_err("empty binding is an error");
+        assert_eq!(failure.diagnostics.len(), 1);
+        assert_eq!(
+            failure.diagnostics[0].kind,
+            ParseErrorKind::DirectiveMissingValue
+        );
+        let [warning] = failure.partial.warnings.as_slice() else {
+            panic!("expected the modifier warning in the partial parse");
+        };
+        assert_eq!(warning.kind, ParseErrorKind::VBindUnknownModifier);
+        assert_eq!(at(source, warning.span), "typo");
+    }
 
     fn only_bind(outcome: &ParseInspection) -> &VBindDirective {
         let [AttributeOrBinding::VBind(bind)] = element(outcome).starting_tag.attributes.as_slice()

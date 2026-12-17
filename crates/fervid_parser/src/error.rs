@@ -119,6 +119,10 @@ pub enum ParseErrorKind {
     UnexpectedTrailingTokens,
     /// `source_base + source.len()` would not fit a `u32` `BytePos`
     SourceTooLarge,
+    /// Unknown modifier on `v-bind`
+    VBindUnknownModifier,
+    /// Modifier has no effect on `v-bind` without an argument
+    VBindUnusedArgumentlessModifier,
     /// More than 3 aliases provided to `v-for` (e.g. `v-for="(value, key, index, extra) in list"`)
     VForTooManyAliasSlots,
     /// Value alias was empty (e.g. `v-for="() in list"`)
@@ -136,6 +140,8 @@ pub enum ParseErrorKind {
     VForExpectedDelimiter,
     /// No whitespace around delimiter (e.g. non-js-whitespace was used)
     VForDelimiterRequiresWhitespace,
+    /// Arguments and modifiers have no effect on `v-pre`
+    VPreUnusedSuffix,
     /// Optional mark `?` was used incorrectly (e.g. `v-for="value, key = foo? in list"`)
     InvalidOptionalAlias,
     /// Optional mark `?` was used incorrectly on rest alias (e.g. `v-for="value, ...rest? in list"`)

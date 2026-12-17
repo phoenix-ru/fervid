@@ -81,6 +81,7 @@ pub(crate) struct SfcParser<'s> {
     pub(crate) base: u32,
     pub(crate) options: &'s SfcParseOptions,
     pub(super) errors: Vec<ParseError>,
+    pub(super) warnings: Vec<ParseError>,
     pub(super) comments: Vec<SfcRootComment>,
     pub(super) script_comments: Vec<SfcScriptComments>,
     pub(crate) interpolation_comments: Vec<SfcInterpolationComments>,
@@ -91,10 +92,13 @@ pub(crate) struct SfcParser<'s> {
     pub(super) no_interp_end_from: usize,
 }
 
-/// The descriptor and comments produced by the parser
+/// The descriptor, comments, and warnings produced by the parser
 #[derive(Debug, Default)]
 pub struct ParsedSfc {
     pub descriptor: SfcDescriptor,
+    /// Diagnostics which do not block further parsing,
+    /// e.g. directive modifiers having no effect
+    pub warnings: Vec<ParseError>,
     /// Root level comments
     pub comments: Vec<SfcRootComment>,
     /// SWC comments per parsed script body, in source order

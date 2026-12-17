@@ -666,15 +666,47 @@ impl<'s> SfcParser<'s> {
                         let current_pre = if inherited_pre {
                             None
                         } else {
+                            let prefix = b"v-pre";
                             located
                                 .iter()
-                                .position(|a| self.bytes.get(a.name.clone()) == Some(b"v-pre"))
+                                .position(|a| {
+                                    // Find v-pre, even if it is followed by an argument or modifier
+                                    self.bytes
+                                        .get(a.name.clone())
+                                        .and_then(|name| name.strip_prefix(prefix))
+                                        .is_some_and(|suffix| match suffix.first() {
+                                            // Just v-pre
+                                            None => true,
+
+                                            // v-pre with a suffix, will emit warning below
+                                            Some(b'.' | b':') => true,
+
+                                            // Other directives, e.g. v-pre-foo
+                                            Some(_) => false,
+                                        })
+                                })
                                 .map(|index| {
                                     let attr = located.remove(index);
+                                    let prefix_end = attr.name.start + prefix.len();
+
+                                    // Warn for v-pre with suffix, e.g. `v-pre.`, `v-pre:foo`
+                                    if prefix_end < attr.name.end {
+                                        let suffix = self.to_swc_span(prefix_end, attr.name.end);
+                                        self.warn(ParseError {
+                                            kind: ParseErrorKind::VPreUnusedSuffix,
+                                            span: suffix,
+                                            context: Some(ParseContext::Attribute),
+                                            outer_span: Some(
+                                                self.to_swc_span(attr.whole.start, attr.whole.end),
+                                            ),
+                                            inner_span: Some(suffix),
+                                        });
+                                    }
+
                                     self.parse_name_only_directive(
                                         &attr,
                                         DirectiveKind::Pre,
-                                        attr.name.clone(),
+                                        attr.name.start..prefix_end,
                                         None,
                                         &[],
                                     )
@@ -1214,6 +1246,54 @@ mod tests {
             // Second v-pre should not be recognized as a directive, because it is inside the first
             matches!(input_attr_2, AttributeOrBinding::RegularAttribute { name, value: None, .. } if name == "v-pre")
         );
+    }
+
+    #[test]
+    fn v_pre_suffix_warns_and_still_suppresses_directives() {
+        use crate::tests::slice_of;
+
+        for suffix in [".foo", ":arg.mod", ".", ":"] {
+            let source = format!(
+                r#"<template><div :id="value" v-pre{suffix}><span>{{{{ value }}}}</span></div></template>"#
+            );
+            let parsed = parse_sfc(&source).expect("v-pre with an unused suffix");
+            let [warning] = parsed.warnings.as_slice() else {
+                panic!("expected one suffix warning, got {:?}", parsed.warnings);
+            };
+            assert_eq!(warning.kind, ParseErrorKind::VPreUnusedSuffix);
+            assert_eq!(slice_of(&source, warning.span), suffix);
+            assert_eq!(
+                slice_of(&source, warning.outer_span.expect("attribute span")),
+                format!("v-pre{suffix}"),
+            );
+
+            let template = parsed.descriptor.template.expect("template");
+            let [Node::Element(div)] = template
+                .content
+                .as_inline()
+                .expect("inline template")
+                .as_slice()
+            else {
+                panic!("expected div");
+            };
+            let marker = div
+                .starting_tag
+                .directives
+                .as_ref()
+                .and_then(|directives| directives.v_pre.as_ref())
+                .expect("v-pre marker");
+            assert_eq!(slice_of(&source, marker.name_span), "v-pre");
+            assert!(matches!(
+                div.starting_tag.attributes.as_slice(),
+                [AttributeOrBinding::RegularAttribute { name, .. }] if name == ":id"
+            ));
+            let [Node::Element(span)] = div.children.as_slice() else {
+                panic!("expected span");
+            };
+            assert!(
+                matches!(span.children.as_slice(), [Node::Text(text, _)] if text == "{{ value }}")
+            );
+        }
     }
 
     #[test]
