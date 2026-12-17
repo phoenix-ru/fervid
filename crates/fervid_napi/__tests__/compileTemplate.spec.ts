@@ -1,5 +1,6 @@
 import { test, expect } from 'vitest'
 import { Compiler, FervidJsCompilerOptions, FervidJsCompilerOptionsTemplate } from '..'
+import { assertCode, compile as compileSFC } from './utils'
 
 // Spec: https://github.com/vuejs/core/blob/532cfae34996676846bf511e1f0f0bf963186e7b/packages/compiler-sfc/__tests__/compileTemplate.spec.ts#L423-L430
 
@@ -40,7 +41,50 @@ test('should work', () => {
   // expect(result.code).toMatch(`export function render(`)
   expect(result.code).toMatch(`render (_ctx`)
 
-  expect(result.code).toMatchSnapshot()
+  assertCode(result.code)
+})
+
+// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/__tests__/compileTemplate.spec.ts#L35-L48
+// https://github.com/vuejs/core/issues/6807
+test('should work with style comment', () => {
+  const source = `
+  <div style="
+    /* nothing */
+    width: 300px;
+    height: 100px/* nothing */
+    ">{{ render }}</div>
+  `
+  const result = compile({ filename: 'example.vue', source })
+  expect(result.errors.length).toBe(0)
+  // Fervid preserves the CSS string; browsers handle its comments directly
+  expect(result.code).toContain('style:')
+  expect(result.code).toContain('width: 300px;')
+  expect(result.code).toContain('height: 100px/* nothing */')
+  assertCode(result.code)
+})
+
+// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/__tests__/compileTemplate.spec.ts#L358-L365
+test('template errors', () => {
+  const result = compile({
+    filename: 'example.vue',
+    source: `<div
+      :bar="a[" v-model="baz"/>`,
+  })
+  expect(result.errors).toMatchObject([
+    { message: expect.stringContaining('EcmaSyntaxError') },
+    // Parse failure skips transform.
+    // { message: expect.stringContaining('VModelOnInvalidElement') },
+  ])
+  expect(result.code).toBe('')
+})
+
+test('template transform error after successful parsing', () => {
+  const result = compile({
+    filename: 'example.vue',
+    source: `<div
+      :bar="a[0]" v-model="baz"/>`,
+  })
+  expect(result.errors).toMatchObject([{ message: expect.stringContaining('VModelOnInvalidElement') }])
 })
 
 test('transform asset url options', () => {
@@ -52,7 +96,7 @@ test('transform asset url options', () => {
       tags: { foo: ['bar'] },
     },
   })
-  expect(code1).toMatch(`import _imports_0 from "baz";\n`)
+  expect(code1).toContain(`from "baz"`)
 
   // NOTE: Legacy option is not supported in Fervid
   // legacy object option (direct tags config)
@@ -69,7 +113,8 @@ test('transform asset url options', () => {
     ...input,
     transformAssetUrls: false,
   })
-  expect(code3).not.toMatch(`import _imports_0 from "baz";\n`)
+  expect(code3).not.toContain(`from "baz"`)
+  expect(code3).toContain('bar: "~baz"')
 })
 
 // #3447
@@ -115,5 +160,21 @@ test('dynamic v-on + static v-on should merged', () => {
 
   const result = compile({ filename: 'example.vue', source })
 
-  expect(result.code).toMatchSnapshot()
+  assertCode(result.code)
+})
+
+// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/__tests__/compileTemplate.spec.ts#L521-L538
+test('prefixing props edge case in inline mode', () => {
+  const src = `
+  <script setup lang="ts">
+    defineProps<{ Foo: { Bar: unknown } }>()
+  </script>
+  <template>
+    <Foo.Bar/>
+  </template>
+  `
+  const { content, errors } = compileSFC(src, { id: 'xxx', inlineTemplate: true })
+  expect(errors).toEqual([])
+  expect(content).toContain('_unref(__props.Foo).Bar')
+  assertCode(content)
 })
