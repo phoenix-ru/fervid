@@ -74,16 +74,15 @@ export default {
 
 exports[`compiler sfc: transform asset url > support uri fragment 1`] = `
 "import _imports_0 from "@svg/file.svg";
-import { createElementBlock as _createElementBlock, createVNode as _createVNode, Fragment as _Fragment, openBlock as _openBlock, resolveComponent as _resolveComponent } from "vue";
+import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, Fragment as _Fragment, openBlock as _openBlock } from "vue";
 export default {
     __name: "anonymous",
     render (_ctx, _cache, $props, $setup, $data, $options) {
-        const _component_use = _resolveComponent("use");
         return (_openBlock(), _createElementBlock(_Fragment, null, [
-            _createVNode(_component_use, {
+            _createElementVNode("use", {
                 href: _imports_0 + "#fragment"
             }),
-            _createVNode(_component_use, {
+            _createElementVNode("use", {
                 href: _imports_0 + "#fragment"
             })
         ], 64));
@@ -93,12 +92,11 @@ export default {
 `;
 
 exports[`compiler sfc: transform asset url > support uri is empty 1`] = `
-"import { createBlock as _createBlock, openBlock as _openBlock, resolveComponent as _resolveComponent } from "vue";
+"import { createElementBlock as _createElementBlock, openBlock as _openBlock } from "vue";
 export default {
     __name: "anonymous",
     render (_ctx, _cache, $props, $setup, $data, $options) {
-        const _component_use = _resolveComponent("use");
-        return (_openBlock(), _createBlock(_component_use, {
+        return (_openBlock(), _createElementBlock("use", {
             href: ""
         }));
     }
