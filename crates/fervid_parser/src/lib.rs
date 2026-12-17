@@ -804,6 +804,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn vue_native_tag_names_are_independent_of_namespace() {
+        let parsed = parse_sfc(
+            "<template><svg><feBlend/></svg><math><ms>text</ms></math><ms/><MyPanel/></template>",
+        )
+        .expect("valid template");
+        let template = parsed.descriptor.template.expect("template");
+        let [
+            Node::Element(svg),
+            Node::Element(math),
+            Node::Element(html_ms),
+            Node::Element(panel),
+        ] = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .as_slice()
+        else {
+            panic!("expected SVG, MathML, and two HTML-namespace roots");
+        };
+        let [Node::Element(blend)] = svg.children.as_slice() else {
+            panic!("expected feBlend");
+        };
+        let [Node::Element(math_ms)] = math.children.as_slice() else {
+            panic!("expected ms");
+        };
+
+        for (element, namespace) in [
+            (blend, Namespace::Svg),
+            (math_ms, Namespace::MathMl),
+            (html_ms, Namespace::Html),
+        ] {
+            assert!(matches!(element.tag_type, ElementKind::Element));
+            assert_eq!(element.namespace, namespace);
+        }
+        assert!(matches!(panel.tag_type, ElementKind::Component));
+    }
+
+    #[test]
     fn svg_foreign_object_children_get_html_native_modes() {
         // `foreignObject` children follow HTML integration rules: the
         // `textarea` there is HTML-native, so its body is RCDATA and the

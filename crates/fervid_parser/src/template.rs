@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use fervid_core::{
     AttributeOrBinding, ElementKind, ElementNode, ElementSpans, FervidAtom, Namespace, Node,
-    StartingTag, VUE_BUILTINS, VueDirectives, check_attribute_name, is_html_tag,
+    StartingTag, VUE_BUILTINS, VueDirectives, check_attribute_name, is_native_tag,
 };
 
 use crate::decode::{DecodeContext, Decoded, decode_run};
@@ -952,16 +952,13 @@ pub fn recognize_element_kind(
         return ElementKind::Builtin(*builtin_type);
     }
 
-    // TODO: Better namespace awareness?
-    // As different namespaces have different sets of native tags
-
-    // Then check if this is an HTML tag
-    if is_html_tag(tag_name) {
+    if is_native_tag(tag_name) {
         ElementKind::Element
     } else {
         ElementKind::Component
     }
 }
+
 /// From the spec:
 /// If the next token is a U+000A LINE FEED (LF) character token, then ignore that token and move on to the next one. (Newlines at the start of pre blocks are ignored as an authoring convenience.)
 /// If the next token is a U+000A LINE FEED (LF) character token, then ignore that token and move on to the next one. (Newlines at the start of textarea elements are ignored as an authoring convenience.)
