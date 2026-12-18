@@ -39,6 +39,8 @@ jobs:
           - host: macos-latest
             target: x86_64-apple-darwin
             build: pnpm build --target x86_64-apple-darwin
+            # Runs under Rosetta
+            test_architecture: x64
           - host: windows-latest
             build: pnpm build --target x86_64-pc-windows-msvc
             target: x86_64-pc-windows-msvc
@@ -54,6 +56,7 @@ jobs:
           - host: macos-latest
             target: aarch64-apple-darwin
             build: pnpm build --target aarch64-apple-darwin
+            test_architecture: arm64
           - host: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             build: pnpm build --target aarch64-unknown-linux-gnu --use-napi-cross
@@ -89,6 +92,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+          # Empty outside macOS, which selects the runner architecture
+          architecture: ${{ matrix.settings.test_architecture }}
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -117,10 +122,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           tool: cargo-zigbuild
-      - name: Setup toolchain
-        run: ${{ matrix.settings.setup }}
-        if: ${{ matrix.settings.setup }}
-        shell: bash
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Setup node x86
@@ -141,8 +142,21 @@ jobs:
             ${{ env.WORKING_DIR_PATH }}/${{ env.APP_NAME }}.*.node
             ${{ env.WORKING_DIR_PATH }}/${{ env.APP_NAME }}.*.wasm
           if-no-files-found: error
+      # macOS runners are scarce, so test in the build job instead of queueing again
+      - name: Test bindings - node@22
+        if: ${{ matrix.settings.test_architecture }}
+        run: pnpm test
+      - name: Setup node 24
+        uses: actions/setup-node@v6
+        if: ${{ matrix.settings.test_architecture }}
+        with:
+          node-version: 24
+          architecture: ${{ matrix.settings.test_architecture }}
+      - name: Test bindings - node@24
+        if: ${{ matrix.settings.test_architecture }}
+        run: pnpm test
 
-  test-macOS-windows-binding:
+  test-windows-binding:
     name: Test bindings on ${{ matrix.settings.target }} - node@${{ matrix.node }}
     needs:
       - build
@@ -156,12 +170,6 @@ jobs:
           - host: windows-11-arm
             target: aarch64-pc-windows-msvc
             architecture: arm64
-          - host: macos-latest
-            target: aarch64-apple-darwin
-            architecture: arm64
-          - host: macos-latest
-            target: x86_64-apple-darwin
-            architecture: x64
         node:
           - "22"
           - "24"
@@ -300,7 +308,7 @@ jobs:
       contents: write
       id-token: write
     needs:
-      - test-macOS-windows-binding
+      - test-windows-binding
       - test-linux-binding
       - test-wasi
     steps:
@@ -421,6 +429,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Deploy GitHub Pages site
+        id: deployment
         uses: actions/deploy-pages@v4
         #with:
         # Should this action only emit build telemetry instead of deploying the build artifact?
