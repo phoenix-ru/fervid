@@ -174,20 +174,6 @@ pub fn build_slots(node: &ElementNode, ctx: &mut TransformSfcContext) -> Slots {
     // 1. Check for slot with slotProps on component itself.
     //    <Comp v-slot="{ prop }"/>
     let on_component_slot = find_v_slot_on_node(node);
-    if let Some(on_component_slot) = on_component_slot {
-        let slot_name = on_component_slot.slot_name.as_ref();
-        if slot_name.is_some_and(|arg| !is_static_exp(arg)) {
-            has_dynamic_slots = true;
-        }
-
-        slots_properties.push(SlotBuild {
-            name: slot_name
-                .cloned()
-                .unwrap_or_else(|| fervid_atom!("default").into()),
-            props: on_component_slot.value.clone(),
-            source: SlotSource::ImplicitDefaultSlot((0..children.len()).collect()),
-        });
-    }
 
     // 2. Iterate through children and check for template slots
     //    <template v-slot:foo="{ prop }">
@@ -202,20 +188,23 @@ pub fn build_slots(node: &ElementNode, ctx: &mut TransformSfcContext) -> Slots {
             find_template_slot(slot_element)
         else {
             // not a <template v-slot>, skip.
-            if !matches!(slot_element, Node::Comment(_, _)) {
+            // if parent has v-slot, preserve comments as well
+            if on_component_slot.is_some() || !matches!(slot_element, Node::Comment(_, _)) {
                 implicit_default_children.push(i);
             }
             continue;
         };
 
+        let slot_span = slot_dir
+            .spans
+            .as_deref()
+            .map_or(slot_element_node.span, |spans| spans.whole);
+
+        // Check if it already has on-component slot - this is incorrect usage,
+        // e.g. <Component #foo><template #bar /></Component>
         if on_component_slot.is_some() {
-            // already has on-component slot - this is incorrect usage.
-            push_error(
-                ctx,
-                slot_element_node.span,
-                TemplateErrorKind::VSlotMixedSlotUsage,
-            );
-            break;
+            push_error(ctx, slot_span, TemplateErrorKind::VSlotMixedSlotUsage);
+            continue;
         }
 
         has_template_slots = true;
@@ -316,11 +305,7 @@ pub fn build_slots(node: &ElementNode, ctx: &mut TransformSfcContext) -> Slots {
             // check duplicate static names
             if let Some(static_slot_name) = static_slot_name {
                 if seen_slot_names.contains(&static_slot_name) {
-                    push_error(
-                        ctx,
-                        slot_element_node.span,
-                        TemplateErrorKind::VSlotDuplicateSlotNames,
-                    );
+                    push_error(ctx, slot_span, TemplateErrorKind::VSlotDuplicateSlotNames);
                     continue;
                 }
                 seen_slot_names.insert(static_slot_name.to_owned());
@@ -336,28 +321,39 @@ pub fn build_slots(node: &ElementNode, ctx: &mut TransformSfcContext) -> Slots {
         }
     }
 
-    if on_component_slot.is_none() {
-        if !has_template_slots {
-            // implicit default slot (on component)
-            build_default_slot_property(&mut slots_properties, implicit_default_children);
-        } else if !implicit_default_children.is_empty()
+    if let Some(on_component_slot) = on_component_slot {
+        let slot_name = on_component_slot.slot_name.as_ref();
+        if slot_name.is_some_and(|arg| !is_static_exp(arg)) {
+            has_dynamic_slots = true;
+        }
+
+        slots_properties.push(SlotBuild {
+            name: slot_name
+                .cloned()
+                .unwrap_or_else(|| fervid_atom!("default").into()),
+            props: on_component_slot.value.clone(),
+            source: SlotSource::ImplicitDefaultSlot(implicit_default_children),
+        });
+    } else if !has_template_slots {
+        // implicit default slot (on component)
+        build_default_slot_property(&mut slots_properties, implicit_default_children);
+    } else if !implicit_default_children.is_empty()
             // #3766
             // with whitespace: 'preserve', whitespaces between slots will end up in
             // implicitDefaultChildren. Ignore if all implicit children are whitespaces.
             && !implicit_default_children
                 .iter()
                 .all(|idx| is_whitespace_text(&children[*idx]))
-        {
-            // implicit default slot (mixed with named slots)
-            if has_named_default_slot {
-                push_error(
-                    ctx,
-                    children[implicit_default_children[0]].span(),
-                    TemplateErrorKind::VSlotExtraneousDefaultSlotChildren,
-                );
-            } else {
-                build_default_slot_property(&mut slots_properties, implicit_default_children);
-            }
+    {
+        // implicit default slot (mixed with named slots)
+        if has_named_default_slot {
+            push_error(
+                ctx,
+                children[implicit_default_children[0]].span(),
+                TemplateErrorKind::VSlotExtraneousDefaultSlotChildren,
+            );
+        } else {
+            build_default_slot_property(&mut slots_properties, implicit_default_children);
         }
     }
 

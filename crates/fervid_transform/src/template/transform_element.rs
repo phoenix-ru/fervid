@@ -859,11 +859,13 @@ pub fn build_props(
         }
 
         // Skip v-slot - it is handled by its dedicated transform.
-        if let Some(ref _v_slot) = directives.v_slot
+        if let Some(ref v_slot) = directives.v_slot
             && !is_component
         {
-            // TODO Add span to v-slot directive
-            let span = DUMMY_SP;
+            let span = v_slot
+                .spans
+                .as_deref()
+                .map_or(node.span, |spans| spans.whole);
 
             ctx.errors
                 .push(TransformError::TemplateError(TemplateError {
