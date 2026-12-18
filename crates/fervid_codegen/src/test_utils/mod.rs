@@ -1,6 +1,6 @@
 use fervid_core::{
-    AttributeOrBinding, ElementKind, ElementNode, Node as TemplateNode, SfcDescriptor, StartingTag,
-    VBindDirective, VOnDirective,
+    AttributeOrBinding, ElementKind, ElementNode, NameOnlyDirective, Node as TemplateNode,
+    SfcDescriptor, SimpleDirective, StartingTag, VBindDirective, VOnDirective,
 };
 use fervid_transform::{
     TransformSfcContext,
@@ -12,7 +12,7 @@ use fervid_transform::{
 };
 use swc_core::{
     common::{DUMMY_SP, SourceMap},
-    ecma::ast::{Expr, Pat},
+    ecma::ast::{ArrowFunctionBody, Expr, Pat},
 };
 use swc_ecma_codegen::{Emitter, Node, text_writer::JsWriter};
 
@@ -45,6 +45,17 @@ pub fn js(raw: &str) -> Box<Expr> {
     js_polyfill::parse_js_into_expr(raw).expect("input must be a valid js")
 }
 
+pub fn js_directive(raw: &str) -> SimpleDirective {
+    SimpleDirective {
+        value: js(raw),
+        spans: None,
+    }
+}
+
+pub const NAME_ONLY_DIRECTIVE: NameOnlyDirective = NameOnlyDirective {
+    name_span: DUMMY_SP,
+};
+
 pub fn pat(raw: &str) -> Box<Pat> {
     Box::new(js_polyfill::parse_js_into_pat(raw).expect("input must be a valid binding pattern"))
 }
@@ -69,8 +80,9 @@ pub fn v_bind_attribute(name: &str, value: &str) -> AttributeOrBinding {
 #[inline]
 pub fn v_on_attribute(name: &str, value: &str) -> AttributeOrBinding {
     AttributeOrBinding::VOn(VOnDirective {
+        spans: None,
         event: Some(name.into()),
-        handler: Some(js(value)),
+        handler: Some(ArrowFunctionBody::Expr(js(value))),
         modifiers: vec![],
         span: DUMMY_SP,
     })
@@ -152,6 +164,7 @@ pub fn transform_context() -> TransformSfcContext {
     let options = fervid_transform::TransformSfcOptions {
         is_prod: false,
         is_ce: false,
+        inline_template: false,
         props_destructure: Default::default(),
         scope_id: "",
         filename: "anonymous.vue",

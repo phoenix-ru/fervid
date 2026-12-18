@@ -101,8 +101,9 @@ mod tests {
         VCustomDirective, VOnDirective, VueDirectives,
     };
     use fervid_core::{Conditional, ElementKind, ElementNode, Node, StartingTag};
+    use swc_core::ecma::ast::ArrowFunctionBody;
 
-    use crate::test_utils::js;
+    use crate::test_utils::{NAME_ONLY_DIRECTIVE, js, js_directive};
 
     use super::*;
 
@@ -125,6 +126,8 @@ mod tests {
                         patch_hints: Default::default(),
                         span: DUMMY_SP,
                         codegen_node: None,
+                        namespace: Default::default(),
+                        spans: None,
                     }),
                 }),
                 else_if_nodes: vec![],
@@ -156,6 +159,8 @@ mod tests {
                         patch_hints: Default::default(),
                         span: DUMMY_SP,
                         codegen_node: None,
+                        namespace: Default::default(),
+                        spans: None,
                     }),
                 }),
                 else_if_nodes: vec![],
@@ -171,6 +176,8 @@ mod tests {
                     patch_hints: Default::default(),
                     span: DUMMY_SP,
                     codegen_node: None,
+                    namespace: Default::default(),
+                    spans: None,
                 }))),
                 span: DUMMY_SP,
                 key_base: 0,
@@ -200,6 +207,8 @@ mod tests {
                         patch_hints: Default::default(),
                         span: DUMMY_SP,
                         codegen_node: None,
+                        namespace: Default::default(),
+                        spans: None,
                     }),
                 }),
                 else_if_nodes: vec![
@@ -217,6 +226,8 @@ mod tests {
                             patch_hints: Default::default(),
                             span: DUMMY_SP,
                             codegen_node: None,
+                            namespace: Default::default(),
+                            spans: None,
                         }),
                     },
                     Conditional {
@@ -233,6 +244,8 @@ mod tests {
                             patch_hints: Default::default(),
                             span: DUMMY_SP,
                             codegen_node: None,
+                            namespace: Default::default(),
+                            spans: None,
                         }),
                     },
                 ],
@@ -266,6 +279,8 @@ mod tests {
                         patch_hints: Default::default(),
                         span: DUMMY_SP,
                         codegen_node: None,
+                        namespace: Default::default(),
+                        spans: None,
                     }),
                 }),
                 else_if_nodes: vec![
@@ -283,6 +298,8 @@ mod tests {
                             patch_hints: Default::default(),
                             span: DUMMY_SP,
                             codegen_node: None,
+                            namespace: Default::default(),
+                            spans: None,
                         }),
                     },
                     Conditional {
@@ -299,6 +316,8 @@ mod tests {
                             patch_hints: Default::default(),
                             span: DUMMY_SP,
                             codegen_node: None,
+                            namespace: Default::default(),
+                            spans: None,
                         }),
                     },
                 ],
@@ -314,6 +333,8 @@ mod tests {
                     patch_hints: Default::default(),
                     span: DUMMY_SP,
                     codegen_node: None,
+                    namespace: Default::default(),
+                    spans: None,
                 }))),
                 span: DUMMY_SP,
                 key_base: 0,
@@ -329,7 +350,7 @@ mod tests {
         let mut component = conditional_element(
             "Component",
             VueDirectives {
-                v_if: Some(js("ok")),
+                v_if: Some(js_directive("ok")),
                 ..Default::default()
             },
         );
@@ -357,7 +378,7 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                 ),
@@ -365,7 +386,7 @@ mod tests {
                 conditional_element(
                     "p",
                     VueDirectives {
-                        v_else_if: Some(js("orNot")),
+                        v_else_if: Some(js_directive("orNot")),
                         ..Default::default()
                     },
                 ),
@@ -384,7 +405,7 @@ mod tests {
             transform_and_generate_roots(vec![conditional_element(
                 "div",
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
             )]),
@@ -463,14 +484,14 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                 ),
                 conditional_element(
                     "p",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -488,14 +509,14 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                 ),
                 conditional_element(
                     "p",
                     VueDirectives {
-                        v_else_if: Some(js("orNot")),
+                        v_else_if: Some(js_directive("orNot")),
                         ..Default::default()
                     },
                 ),
@@ -513,14 +534,14 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                 ),
                 conditional_element(
                     "p",
                     VueDirectives {
-                        v_else_if: Some(js("orNot")),
+                        v_else_if: Some(js_directive("orNot")),
                         ..Default::default()
                     },
                 ),
@@ -539,14 +560,14 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                 ),
                 conditional_element(
                     "p",
                     VueDirectives {
-                        v_if: Some(js("orNot")),
+                        v_if: Some(js_directive("orNot")),
                         ..Default::default()
                     },
                 ),
@@ -564,35 +585,35 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                 ),
                 conditional_element(
                     "p",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_if: Some(js("another")),
+                        v_if: Some(js_directive("another")),
                         ..Default::default()
                     },
                 ),
                 conditional_element(
                     "p",
                     VueDirectives {
-                        v_else_if: Some(js("orNot")),
+                        v_else_if: Some(js_directive("orNot")),
                         ..Default::default()
                     },
                 ),
                 conditional_element(
                     "p",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -609,7 +630,7 @@ mod tests {
             transform_and_generate_roots(vec![conditional_element_with_attributes(
                 "div",
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
                 vec![spread_obj()],
@@ -626,7 +647,7 @@ mod tests {
             transform_and_generate_roots(vec![conditional_element_with_attributes(
                 "div",
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
                 vec![regular_attribute("id", "foo"), spread_obj()],
@@ -643,7 +664,7 @@ mod tests {
             transform_and_generate_roots(vec![conditional_element_with_attributes(
                 "div",
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
                 vec![spread_obj(), regular_attribute("id", "foo")],
@@ -660,13 +681,14 @@ mod tests {
             transform_and_generate_roots(vec![conditional_element(
                 "div",
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     custom: vec![VCustomDirective {
                         name: "foo".into(),
                         value: None,
                         argument: None,
                         modifiers: vec![],
                         span: DUMMY_SP,
+                        spans: None,
                     }],
                     ..Default::default()
                 },
@@ -683,7 +705,7 @@ mod tests {
             transform_and_generate_roots(vec![conditional_element_with_attributes(
                 "div",
                 VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 },
                 vec![regular_attribute("key", "custom_key"), spread_obj()],
@@ -701,7 +723,7 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     },
                 ),
@@ -709,7 +731,7 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_else_if: Some(js("no")),
+                        v_else_if: Some(js_directive("no")),
                         ..Default::default()
                     },
                 ),
@@ -717,7 +739,7 @@ mod tests {
                 conditional_element(
                     "div",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -775,12 +797,13 @@ mod tests {
         let mut node = conditional_element_with_attributes(
             "button",
             VueDirectives {
-                v_if: Some(js("true")),
+                v_if: Some(js_directive("true")),
                 ..Default::default()
             },
             vec![AttributeOrBinding::VOn(VOnDirective {
+                spans: None,
                 event: None,
-                handler: Some(js("{ click: clickEvent }")),
+                handler: Some(ArrowFunctionBody::Expr(js("{ click: clickEvent }"))),
                 modifiers: vec![],
                 span: DUMMY_SP,
             })],
@@ -812,6 +835,7 @@ mod tests {
                 template_scope: 0,
                 patch_flag: false,
                 span: DUMMY_SP,
+                spans: None,
             }));
         let span = ElementNode::new_with_children(
             StartingTag {
@@ -826,8 +850,8 @@ mod tests {
                 tag_name: "template".into(),
                 attributes: vec![],
                 directives: Some(Box::new(VueDirectives {
-                    v_if: Some(js("ok")),
-                    v_once: Some(()),
+                    v_if: Some(js_directive("ok")),
+                    v_once: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 })),
             },
@@ -854,7 +878,7 @@ mod tests {
                     tag_name: "template".into(),
                     attributes: vec![],
                     directives: Some(Box::new(VueDirectives {
-                        v_if: Some(js("ok")),
+                        v_if: Some(js_directive("ok")),
                         ..Default::default()
                     })),
                 },
@@ -870,7 +894,7 @@ mod tests {
                 tag_name: "template".into(),
                 attributes: vec![],
                 directives: Some(Box::new(VueDirectives {
-                    v_else: Some(()),
+                    v_else: Some(NAME_ONLY_DIRECTIVE),
                     ..Default::default()
                 })),
             },
@@ -883,7 +907,7 @@ mod tests {
         let mut nested_if = conditional_element(
             "div",
             VueDirectives {
-                v_if: Some(js("ok2")),
+                v_if: Some(js_directive("ok2")),
                 ..Default::default()
             },
         );
@@ -898,7 +922,7 @@ mod tests {
                 tag_name: "template".into(),
                 attributes: vec![],
                 directives: Some(Box::new(VueDirectives {
-                    v_if: Some(js("ok")),
+                    v_if: Some(js_directive("ok")),
                     ..Default::default()
                 })),
             },
@@ -909,7 +933,7 @@ mod tests {
                 conditional_element(
                     "b",
                     VueDirectives {
-                        v_else: Some(()),
+                        v_else: Some(NAME_ONLY_DIRECTIVE),
                         ..Default::default()
                     },
                 ),
@@ -944,7 +968,7 @@ mod tests {
         let mut node = conditional_element_with_attributes(
             "slot",
             VueDirectives {
-                v_if: v_if.then(|| js("ok")),
+                v_if: v_if.then(|| js_directive("ok")),
                 ..Default::default()
             },
             attributes,
@@ -974,14 +998,16 @@ mod tests {
 
     fn transform_and_generate_roots_in_mode(roots: Vec<Node>, is_prod: bool) -> String {
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots,
+            content: fervid_core::SfcTemplateContent::Inline(roots),
             span: DUMMY_SP,
         };
         let descriptor = SfcDescriptor::default();
         let options = fervid_transform::TransformSfcOptions {
             is_prod,
             is_ce: false,
+            inline_template: false,
             props_destructure: Default::default(),
             scope_id: "",
             filename: "anonymous.vue",

@@ -365,17 +365,17 @@ pub fn process_for(
     let mut memo = None;
     if is_template
         && state.v_memo
-        && let Some(mut memo_expr) = original_element_node
+        && let Some(mut memo_directive) = original_element_node
             .starting_tag
             .directives
             .as_mut()
             .and_then(|d| d.v_memo.take())
     {
         ctx.bindings_helper
-            .transform_expr(&mut memo_expr, new_scope_to_use);
+            .transform_expr(&mut memo_directive.value, new_scope_to_use);
 
         memo = Some(fervid_core::ForCodegenNodeMemo {
-            expr: memo_expr,
+            expr: memo_directive.value,
             key: key.to_owned(),
         })
     }
@@ -530,7 +530,7 @@ mod tests {
     use swc_core::ecma::ast::Pat;
     use swc_core::{common::DUMMY_SP, ecma::ast::BindingIdent};
 
-    use crate::test_utils::{element_from_tag, js, to_str};
+    use crate::test_utils::{element_from_tag, js, js_directive, to_str};
 
     use super::*;
 
@@ -724,8 +724,9 @@ mod tests {
                 js("get(item, suffix)"),
             ))],
             directives: Some(Box::new(VueDirectives {
-                v_memo: Some(js("[item.rev]")),
+                v_memo: Some(js_directive("[item.rev]")),
                 v_for: Some(VForDirective {
+                    spans: None,
                     parse_result: Box::new(ForParseResult {
                         source: js("items"),
                         value: pat_ident("item"),

@@ -2,7 +2,6 @@
 //!
 //! The main structure of this crate is [CodegenContext].
 
-mod attributes;
 mod comments;
 mod context;
 mod control_flow;

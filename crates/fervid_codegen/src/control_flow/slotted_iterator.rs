@@ -96,7 +96,7 @@ mod tests {
         AttributeOrBinding, ElementKind, ElementNode, StartingTag, VOnDirective, VSlotDirective,
         VueDirectives,
     };
-    use swc_core::common::DUMMY_SP;
+    use swc_core::{common::DUMMY_SP, ecma::ast::ArrowFunctionBody};
 
     use crate::test_utils::{js, regular_attribute, v_bind_attribute};
 
@@ -202,6 +202,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 
@@ -222,6 +224,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 
@@ -233,8 +237,9 @@ mod tests {
                 attributes: vec![
                     v_bind_attribute("disabled", "true"),
                     AttributeOrBinding::VOn(VOnDirective {
+                        spans: None,
                         event: Some("event".into()),
-                        handler: Some(js("baz")),
+                        handler: Some(ArrowFunctionBody::Expr(js("baz"))),
                         modifiers: vec![],
                         span: DUMMY_SP,
                     }),
@@ -247,6 +252,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 
@@ -264,6 +271,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 
@@ -276,7 +285,8 @@ mod tests {
                 directives: Some(Box::new(VueDirectives {
                     v_slot: Some(VSlotDirective {
                         slot_name: Some("default".into()),
-                        value: None,
+                        value: Vec::new(),
+                        spans: None,
                     }),
                     ..Default::default()
                 })),
@@ -287,6 +297,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 
@@ -299,7 +311,8 @@ mod tests {
                 directives: Some(Box::new(VueDirectives {
                     v_slot: Some(VSlotDirective {
                         slot_name: Some("named".into()),
-                        value: None,
+                        value: Vec::new(),
+                        spans: None,
                     }),
                     ..Default::default()
                 })),
@@ -310,6 +323,8 @@ mod tests {
             patch_hints: Default::default(),
             span: DUMMY_SP,
             codegen_node: None,
+            namespace: Default::default(),
+            spans: None,
         })
     }
 }

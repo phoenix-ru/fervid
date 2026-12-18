@@ -143,9 +143,11 @@ fn compile_file(options: CliOptions) -> Result<String, String> {
         &source,
         CompileOptions {
             filename: Cow::Owned(filename),
-            id: Cow::Owned(input_path.clone()),
+            id: None,
+            parser_options: None,
             is_prod: Some(matches!(options.mode, Mode::Prod)),
             is_custom_element: Some(false),
+            inline_template: None,
             ssr: Some(false),
             props_destructure: None,
             transform_asset_urls: None,

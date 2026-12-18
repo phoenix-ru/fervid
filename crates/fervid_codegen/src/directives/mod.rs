@@ -51,7 +51,7 @@ impl CodegenContext {
                 spread: None,
                 expr: Box::new(self.generate_directive_from_parts(
                     v_show_identifier,
-                    Some(v_show),
+                    Some(&v_show.value),
                     None,
                     &[],
                     span,

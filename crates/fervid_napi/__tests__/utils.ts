@@ -23,7 +23,6 @@ export function compile(
       options?.isCustomElement ?? (typeof options?.customElement === 'boolean' ? options.customElement : undefined),
     genDefaultAs: options?.genDefaultAs,
     inlineTemplate: options?.inlineTemplate,
-    propsDestructure: options?.propsDestructure,
     outputSetupBindings: options?.outputSetupBindings,
   }
 
@@ -31,6 +30,7 @@ export function compile(
     ...nativeOptions,
     isProduction: options?.isProd ?? nativeOptions.isProduction,
     sourceMap: options?.sourceMap ?? nativeOptions.sourceMap,
+    propsDestructure: options?.propsDestructure ?? nativeOptions.propsDestructure,
     ssr: options?.templateOptions?.ssr ?? nativeOptions.ssr,
     script: {
       ...nativeOptions.script,

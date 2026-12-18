@@ -226,6 +226,7 @@ mod tests {
                 .map(|modifier| (*modifier).into())
                 .collect(),
             span: DUMMY_SP,
+            spans: None,
         }
     }
 

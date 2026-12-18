@@ -1,7 +1,12 @@
-use fervid_core::{ForParseResult, is_js_space};
+use std::ops::Range;
+
+use fervid_core::{DirectiveValueSpans, ForParseResult, VForDirective, is_js_space};
 use swc_core::{
-    common::{Span, comments::SingleThreadedComments},
-    ecma::ast::{AssignOp, AssignPat, Pat, RestPat},
+    common::{BytePos, Span, comments::SingleThreadedComments},
+    ecma::{
+        ast::{AssignOp, AssignPat, Pat, RestPat},
+        visit::VisitMutWith,
+    },
 };
 use swc_ecma_lexer::{
     Lexer, Parser, StringInput, Syntax,
@@ -15,12 +20,163 @@ use swc_ecma_lexer::{
     token::{IdentLike, Keyword, KnownIdent, Token, TokenAndSpan, Word},
 };
 
-use crate::{ParseError, error::ParseErrorKind};
+use crate::{
+    DirectiveKind, ParseContext, ParseError,
+    attributes::directives::directive::{ParsedArgument, ParsedDirectiveName},
+    decode::{DecodeContext, decode_run},
+    error::ParseErrorKind,
+    expression::js_trim,
+    remap::{RemapSpans, remap_error_span},
+    structs::{LocatedAttribute, ParseResult, SfcParser},
+};
+
+impl SfcParser<'_> {
+    /// Parses v-for directive
+    pub(crate) fn parse_v_for(
+        &mut self,
+        attr: &LocatedAttribute,
+        parsed_name: &ParsedDirectiveName,
+        argument: Option<ParsedArgument>,
+        modifiers: &[Range<usize>],
+    ) -> ParseResult<Option<VForDirective>> {
+        let mut spans = self.create_directive_spans(
+            attr,
+            parsed_name,
+            argument.as_ref(),
+            modifiers,
+            None,
+            false,
+        );
+        let outer_span = spans.whole;
+
+        // Warn on unexpected directive argument or modifiers
+        self.warn_on_unused_argument(argument.as_ref(), DirectiveKind::For, outer_span);
+        self.warn_on_unused_modifiers(modifiers, DirectiveKind::For, outer_span);
+
+        let Some(content) = &attr.value_content else {
+            let inner_span = self.to_swc_span(attr.name.end, attr.name.end);
+            self.report_error(ParseError {
+                kind: ParseErrorKind::DirectiveMissingValue,
+                span: inner_span,
+                context: Some(ParseContext::DirectiveValue(DirectiveKind::For)),
+                outer_span: Some(outer_span),
+                inner_span: Some(inner_span),
+            });
+            return Ok(None);
+        };
+
+        // Trim and compute spans
+        let trimmed = js_trim(self.src, content.clone());
+        let inner_span = self.to_swc_span(trimmed.start, trimmed.end);
+        let content_span = self.to_swc_span(content.start, content.end);
+        spans.value = Some(DirectiveValueSpans {
+            syntax: attr
+                .value_outer
+                .as_ref()
+                .map_or(content_span, |v| self.to_swc_span(v.start, v.end)),
+            content: content_span,
+            trimmed: inner_span,
+        });
+
+        // Decode value
+        let Some(decoded) = decode_run(self.src, trimmed.clone(), DecodeContext::Attribute, false)
+        else {
+            // Decode only fails on invalid ranges - this is an invariant break
+            return Err(ParseError {
+                kind: ParseErrorKind::InvalidSourceRange,
+                span: inner_span,
+                context: Some(ParseContext::DirectiveValue(DirectiveKind::For)),
+                outer_span: Some(outer_span),
+                inner_span: Some(inner_span),
+            });
+        };
+
+        // Check that value is not empty and not all whitespace
+        // (e.g. `&nbsp;` decodes to whitespace)
+        if decoded.as_str().chars().all(is_js_space) {
+            self.report_error(ParseError {
+                kind: ParseErrorKind::DirectiveMissingValue,
+                span: inner_span,
+                context: Some(ParseContext::DirectiveValue(DirectiveKind::For)),
+                outer_span: Some(outer_span),
+                inner_span: Some(inner_span),
+            });
+            return Ok(None);
+        }
+
+        let needs_remap = !decoded.is_borrowed();
+        let decoded_span = if needs_remap {
+            Span::new(BytePos(0), BytePos(decoded.as_str().len() as u32))
+        } else {
+            inner_span
+        };
+
+        // TODO Comments - correct or can be reused somehow? What to do next with them?
+        let comments = SingleThreadedComments::default();
+        let mut value_errors = Vec::new();
+        let parsed_result =
+            parse_v_for(decoded.as_str(), decoded_span, &comments, &mut value_errors);
+
+        // Remap and report recovered errors
+        if !value_errors.is_empty() {
+            if needs_remap {
+                for error in value_errors.iter_mut() {
+                    remap_error_span(error, &decoded, self.base);
+                }
+            }
+            self.report_inner_errors(
+                ParseContext::DirectiveValue(DirectiveKind::For),
+                outer_span,
+                Some(inner_span),
+                value_errors,
+            );
+        }
+
+        let mut parsed = match parsed_result {
+            Ok(value) => value,
+            Err(mut e) => {
+                if needs_remap {
+                    remap_error_span(&mut e, &decoded, self.base);
+                }
+
+                self.report_inner_errors(
+                    ParseContext::DirectiveValue(DirectiveKind::For),
+                    outer_span,
+                    Some(inner_span),
+                    [e],
+                );
+                return Ok(None);
+            }
+        };
+
+        // Remap value
+        if needs_remap {
+            let mut remap = RemapSpans::new(&decoded, self.base);
+            parsed.source.visit_mut_with(&mut remap);
+            parsed.value.visit_mut_with(&mut remap);
+
+            if let Some(key) = parsed.key.as_mut() {
+                key.visit_mut_with(&mut remap);
+            }
+            if let Some(index) = parsed.index.as_mut() {
+                index.visit_mut_with(&mut remap);
+            }
+        }
+
+        Ok(Some(VForDirective {
+            parse_result: Box::new(parsed),
+            patch_flags: Default::default(),
+            span: outer_span,
+            spans: Some(Box::new(spans.into())),
+        }))
+    }
+}
 
 pub fn parse_v_for(
     raw: &str,
     span: Span,
     comments: &SingleThreadedComments,
+    errors: &mut Vec<ParseError>,
 ) -> Result<ForParseResult, ParseError> {
     let lexer = Lexer::new(
         Syntax::Typescript(Default::default()),
@@ -28,27 +184,15 @@ pub fn parse_v_for(
         StringInput::new(raw, span.lo, span.hi),
         Some(comments),
     );
-    finish(&mut Parser::new_from(lexer), raw, span)
-}
+    let mut parser = Parser::new_from(lexer);
 
-fn finish<I: Tokens<TokenAndSpan>>(
-    p: &mut Parser<I>,
-    raw: &str,
-    span: Span,
-) -> Result<ForParseResult, ParseError> {
-    let result = parse_body(p, raw, span).and_then(|result| {
-        // Errors recovered by SWC are not accepted. This applies to cases like:
-        // `/foo/gg` which has a duplicate RegEx flag. We require here that syntax is correct.
-        if let Some(error) = p.take_errors().into_iter().next() {
-            Err(ParseError::from(error))
-        } else {
-            Ok(result)
-        }
-    });
-    result.map_err(|failure| ParseError {
-        span: failure.span,
-        kind: failure.kind,
-    })
+    let parsed = parse_body(&mut parser, raw, span);
+
+    // Take errors regardless of the result.
+    // This takes recovered errors like `/foo/gg`, which has a duplicate RegEx flag.
+    errors.extend(parser.take_errors().into_iter().map(From::from));
+
+    parsed
 }
 
 fn parse_body<I: Tokens<TokenAndSpan>>(
@@ -74,7 +218,7 @@ fn parse_body<I: Tokens<TokenAndSpan>>(
             }
             aliases.push(None);
         } else {
-            aliases.push(Some(parse_alias(p, parenthesized)?));
+            aliases.push(Some(parse_binding_param(p, parenthesized)?));
         }
 
         if p.input().cur() != &Token::Comma {
@@ -111,10 +255,10 @@ fn parse_body<I: Tokens<TokenAndSpan>>(
                     ident.id.sym == "of" && ident.type_ann.is_none() && !ident.id.optional
                 });
             if last_is_plain_of {
-                return Err(ParseError {
-                    span: comma,
-                    kind: ParseErrorKind::VForUnexpectedCommaBeforeOf,
-                });
+                return Err(ParseError::new(
+                    ParseErrorKind::VForUnexpectedCommaBeforeOf,
+                    comma,
+                ));
             }
         }
     }
@@ -151,7 +295,7 @@ fn parse_body<I: Tokens<TokenAndSpan>>(
     // Parse source as Expr
     let source = p.allow_in_expr(|p| p.parse_expr())?;
     if *p.input().cur() != Token::Eof {
-        return Err(fail(p, ParseErrorKind::VForUnexpectedTokensAfterSource));
+        return Err(fail(p, ParseErrorKind::UnexpectedTrailingTokens));
     }
 
     let mut aliases = aliases.into_iter();
@@ -169,9 +313,10 @@ fn parse_body<I: Tokens<TokenAndSpan>>(
     })
 }
 
-fn parse_alias<I: Tokens<TokenAndSpan>>(
+/// This functions's goal is to parse `Pat` to later be used in function params
+fn parse_binding_param<I: Tokens<TokenAndSpan>>(
     p: &mut Parser<I>,
-    parenthesized: bool,
+    allow_in: bool,
 ) -> Result<Box<Pat>, ParseError> {
     let start = p.cur_pos();
     let rest = p.input_mut().eat(&Token::DotDotDot);
@@ -185,10 +330,10 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
             Pat::Ident(ident) => ident.id.optional = true,
             Pat::Array(array) => array.optional = true,
             Pat::Object(object) => object.optional = true,
-            _ => return Err(fail(p, ParseErrorKind::VForInvalidOptionalAlias)),
+            _ => return Err(fail(p, ParseErrorKind::InvalidOptionalAlias)),
         }
         if rest {
-            return Err(fail(p, ParseErrorKind::VForRestAliasCannotBeOptional));
+            return Err(fail(p, ParseErrorKind::RestAliasCannotBeOptional));
         }
     }
 
@@ -213,16 +358,16 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
                 object.type_ann = type_ann;
                 object.span.hi = end;
             }
-            _ => return Err(fail(p, ParseErrorKind::VForExpectedBindingPattern)),
+            _ => return Err(fail(p, ParseErrorKind::ExpectedBindingPattern)),
         }
     }
 
     if p.input_mut().eat(&Token::AssignOp(AssignOp::Assign)) {
         if rest {
-            return Err(fail(p, ParseErrorKind::VForRestAliasCannotHaveDefault));
+            return Err(fail(p, ParseErrorKind::RestAliasCannotHaveDefault));
         }
         if optional {
-            return Err(fail(p, ParseErrorKind::VForOptionalAliasCannotHaveDefault));
+            return Err(fail(p, ParseErrorKind::OptionalAliasCannotHaveDefault));
         }
         // Guide SWC parser about whether `in` should be consumed during parsing of assignment
         // expression, or not. We use the heuristic of alias being parenthesized - if it is,
@@ -234,7 +379,7 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
 
         // (value = key in object) in rows
         //  └────── alias ───────┘    └source
-        let right = if parenthesized {
+        let right = if allow_in {
             p.allow_in_expr(parse_assignment_expr)?
         } else {
             p.disallow_in_expr(parse_assignment_expr)?
@@ -244,10 +389,6 @@ fn parse_alias<I: Tokens<TokenAndSpan>>(
             left: Box::new(pattern),
             right,
         });
-    }
-    // Stop on recovered alias errors before doing unrelated source work
-    if let Some(error) = p.take_errors().into_iter().next() {
-        return Err(ParseError::from(error));
     }
     Ok(Box::new(pattern))
 }
@@ -280,17 +421,256 @@ fn expect<I: Tokens<TokenAndSpan>>(
 }
 
 fn fail<I: Tokens<TokenAndSpan>>(p: &Parser<I>, kind: ParseErrorKind) -> ParseError {
-    ParseError {
-        span: p.input().cur_span(),
-        kind,
-    }
+    ParseError::new(kind, p.input().cur_span())
 }
 
 #[cfg(test)]
 mod tests {
     use swc_core::common::{BytePos, Spanned};
 
+    use super::super::test_utils::{at, element, parse, test_parse_into_vue_directive};
     use super::*;
+    use crate::tests::ParseInspection;
+
+    #[test]
+    fn it_parses_v_for() {
+        let directives = test_parse_into_vue_directive("v-for", "(value, key, index) in source");
+        let result = directives
+            .v_for
+            .expect("v-for directive should exist")
+            .parse_result;
+
+        assert!(result.source.as_ident().is_some_and(|v| v.sym == "source"));
+        assert!(result.value.as_ident().is_some_and(|v| v.sym == "value"));
+        assert!(
+            result
+                .key
+                .as_deref()
+                .and_then(Pat::as_ident)
+                .is_some_and(|v| v.sym == "key")
+        );
+        assert!(
+            result
+                .index
+                .as_deref()
+                .and_then(Pat::as_ident)
+                .is_some_and(|v| v.sym == "index")
+        );
+        assert!(!result.finalized);
+
+        let directives = test_parse_into_vue_directive("v-for", "([a, b], i) of items");
+        let result = directives
+            .v_for
+            .expect("v-for directive should exist")
+            .parse_result;
+        assert!(result.value.is_array());
+        assert!(result.key.as_deref().is_some_and(Pat::is_ident));
+        assert!(result.index.is_none());
+    }
+
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-core/__tests__/transforms/vFor.spec.ts#L328-L474
+    // Adaptation: native patterns/expressions and one-based byte spans replace Vue loc
+    // SFC wrapper shifts upstream offsets by 10; inputs inside wrapper stay unchanged
+    #[test]
+    fn value_and_source() {
+        check_v_for_template_locations("<span v-for=\"item in items\" />", "item", None, None);
+    }
+
+    #[test]
+    fn bracketed_value() {
+        check_v_for_template_locations("<span v-for=\"( item ) in items\" />", "item", None, None);
+    }
+
+    #[test]
+    fn de_structured_value() {
+        check_v_for_template_locations(
+            "<span v-for=\"(  { id, key }) in items\" />",
+            "{ id, key }",
+            None,
+            None,
+        );
+    }
+
+    #[test]
+    fn bracketed_value_key_index() {
+        check_v_for_template_locations(
+            "<span v-for=\"( item, key, index ) in items\" />",
+            "item",
+            Some("key"),
+            Some("index"),
+        );
+    }
+
+    #[test]
+    fn skipped_key() {
+        check_v_for_template_locations(
+            "<span v-for=\"( item,, index ) in items\" />",
+            "item",
+            None,
+            Some("index"),
+        );
+    }
+
+    // Single quotes and a preceding attribute shift the value start
+    #[test]
+    fn single_quoted_value_after_other_attribute() {
+        check_v_for_template_locations(
+            "<span id=\"a\" v-for='( item ) in items' />",
+            "item",
+            None,
+            None,
+        );
+    }
+
+    // HTML whitespace and newlines around `=` must not shift value spans
+    #[test]
+    fn whitespace_around_equals_double_quoted() {
+        check_v_for_template_locations(
+            "<span v-for\n=\t\"item in items\"\n />",
+            "item",
+            None,
+            None,
+        );
+    }
+
+    #[test]
+    fn whitespace_around_equals_single_quoted() {
+        check_v_for_template_locations("<span v-for = 'item in items' />", "item", None, None);
+    }
+
+    // CRLF inside the value must retain the original offsets for `item` and `items`
+    #[test]
+    fn crlf_inside_value_keeps_exact_spans() {
+        check_v_for_template_locations("<span v-for=\"item\r\n in items\" />", "item", None, None);
+    }
+
+    // A raw `&&` is not a character reference, so the raw slice
+    // is lexed and every span after the CRLF keeps its real source offset
+    #[test]
+    fn raw_logical_and_after_crlf_keeps_exact_spans() {
+        let source = String::from(
+            "<template><span v-for=\"item\r\n in rows.filter(x => x.ok && ready)\" /></template>",
+        );
+        let outcome = parse(&source);
+        let result = v_for_result(&outcome);
+        let call = result.source.as_call().expect("call source expression");
+        for (span, expected) in [
+            (result.value.span(), "item"),
+            (call.span(), "rows.filter(x => x.ok && ready)"),
+        ] {
+            let offset = source.find(expected).expect("expected source text");
+            assert_eq!(
+                span,
+                Span::new(
+                    BytePos(offset as u32 + 1),
+                    BytePos((offset + expected.len()) as u32 + 1)
+                ),
+                "{expected}"
+            );
+            assert_eq!(at(&source, span), expected);
+        }
+    }
+
+    // Decode `&&` after CRLF and keep spans in the original source
+    #[test]
+    fn crlf_with_decoded_entity_keeps_logical_and_expression() {
+        let source =
+            String::from("<template><span v-for=\"item\r\n in a &amp;&amp; b\" /></template>");
+        let outcome = parse(&source);
+        let result = v_for_result(&outcome);
+        let bin = result
+            .source
+            .as_bin()
+            .expect("decoded && binary expression");
+        assert!(matches!(bin.op, swc_core::ecma::ast::BinaryOp::LogicalAnd));
+        assert!(result.value.as_ident().is_some_and(|id| id.sym == "item"));
+        assert_eq!(at(&source, result.value.span()), "item");
+        assert_eq!(at(&source, bin.span), "a &amp;&amp; b");
+        assert_eq!(at(&source, bin.left.span()), "a");
+        assert_eq!(at(&source, bin.right.span()), "b");
+    }
+
+    fn v_for_result(outcome: &ParseInspection) -> &ForParseResult {
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+        &element(outcome)
+            .starting_tag
+            .directives
+            .as_ref()
+            .expect("Expected directives")
+            .v_for
+            .as_ref()
+            .expect("Expected v-for")
+            .parse_result
+    }
+
+    fn check_v_for_template_locations(
+        input: &str,
+        value: &str,
+        key: Option<&str>,
+        index: Option<&str>,
+    ) {
+        let source = format!("<template>{input}</template>");
+        let outcome = parse(&source);
+        let result = v_for_result(&outcome);
+        assert!(
+            result
+                .source
+                .as_ident()
+                .is_some_and(|ident| ident.sym == "items")
+        );
+        if value == "{ id, key }" {
+            let Pat::Object(pattern) = result.value.as_ref() else {
+                panic!("Expected object pattern")
+            };
+            let [
+                swc_core::ecma::ast::ObjectPatProp::Assign(id),
+                swc_core::ecma::ast::ObjectPatProp::Assign(key),
+            ] = pattern.props.as_slice()
+            else {
+                panic!("Expected id and key properties")
+            };
+            assert_eq!(id.key.sym, "id");
+            assert_eq!(key.key.sym, "key");
+        } else {
+            assert!(
+                result
+                    .value
+                    .as_ident()
+                    .is_some_and(|ident| ident.sym == value)
+            );
+        }
+        for (alias, expected) in [
+            (result.key.as_deref(), key),
+            (result.index.as_deref(), index),
+        ] {
+            assert_eq!(alias.is_some(), expected.is_some());
+            if let (Some(alias), Some(expected)) = (alias, expected) {
+                assert!(alias.as_ident().is_some_and(|ident| ident.sym == expected));
+            }
+        }
+        let mut spans = vec![
+            (result.value.span(), value),
+            (result.source.span(), "items"),
+        ];
+        if let (Some(alias), Some(expected)) = (result.key.as_deref(), key) {
+            spans.push((alias.span(), expected));
+        }
+        if let (Some(alias), Some(expected)) = (result.index.as_deref(), index) {
+            spans.push((alias.span(), expected));
+        }
+        for (span, expected) in spans {
+            let offset = source.find(expected).expect("Expected source slice");
+            assert_eq!(
+                span,
+                Span::new(
+                    BytePos(offset as u32 + 1),
+                    BytePos((offset + expected.len()) as u32 + 1)
+                ),
+                "{input}: {expected}"
+            );
+            assert_eq!(at(&source, span), expected);
+        }
+    }
 
     #[test]
     fn it_parses_v_for_value() {
@@ -560,6 +940,7 @@ mod tests {
                 input,
                 Span::new(BytePos(offset), BytePos(offset + input.len() as u32)),
                 &Default::default(),
+                &mut vec![],
             )
             .unwrap_or_else(|error| panic!("failed {input:?}: {error:?}"));
             let slice =
@@ -618,6 +999,7 @@ mod tests {
                 raw,
                 Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
                 &comments,
+                &mut vec![],
             )
             .expect_err("missing delimiter");
             assert_eq!(error.kind, ParseErrorKind::VForExpectedDelimiter, "{raw}");
@@ -687,6 +1069,7 @@ mod tests {
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &comments,
+            &mut vec![],
         )
         .expect("valid comments");
         assert!(parsed.key.is_none());
@@ -701,6 +1084,7 @@ mod tests {
             &raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut vec![],
         )
         .expect_err("bad default");
         assert!(matches!(error.kind, ParseErrorKind::EcmaSyntaxError(_)))
@@ -731,7 +1115,8 @@ mod tests {
                 parse_v_for(
                     raw,
                     Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
-                    &comments
+                    &comments,
+                    &mut vec![],
                 )
                 .is_err(),
                 "accepted {raw:?}"
@@ -785,14 +1170,22 @@ mod tests {
                 .any(|error| matches!(error.kind(), SyntaxError::NonLastRestParam))
         );
 
-        let error = parse_v_for(
+        let mut errors = Vec::new();
+        let parsed = parse_v_for(
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut errors,
         )
-        .expect_err("recovered alias error invalidates result");
+        .expect("complete alias and source are retained with a diagnostic");
+        assert!(parsed.value.is_object());
         assert_eq!(
-            error.kind,
+            parsed.source.as_ident().expect("source identifier").sym,
+            "rows"
+        );
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].kind,
             ParseErrorKind::EcmaSyntaxError(Box::new(SyntaxError::NonLastRestParam))
         );
     }
@@ -822,14 +1215,18 @@ mod tests {
         );
 
         let raw = "item in /x/gg";
-        let error = parse_v_for(
+        let mut errors = Vec::new();
+        let parsed = parse_v_for(
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut errors,
         )
-        .expect_err("EOF alone does not make a recovered expression valid");
+        .expect("complete source expression is retained with a diagnostic");
+        assert!(parsed.source.is_lit());
+        assert_eq!(errors.len(), 1);
         assert_eq!(
-            error.kind,
+            errors[0].kind,
             ParseErrorKind::EcmaSyntaxError(Box::new(SyntaxError::DuplicatedRegExpFlags('g'))),
         );
     }
@@ -850,6 +1247,7 @@ mod tests {
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut vec![],
         )
         .expect_err("fatal alias error");
         assert!(matches!(error.kind, ParseErrorKind::EcmaSyntaxError(_)))
@@ -862,6 +1260,7 @@ mod tests {
             raw,
             Span::new(BytePos(137), BytePos(137 + raw.len() as u32)),
             &Default::default(),
+            &mut vec![],
         )
         .expect("valid TypeScript");
         let default = default_expression(&parsed.value);
@@ -913,6 +1312,7 @@ mod tests {
             raw,
             Span::new(BytePos(1), BytePos(1 + raw.len() as u32)),
             &Default::default(),
+            &mut vec![],
         )
         .expect("comment contents must not become delimiters");
         assert!(parsed.key.is_none());
@@ -925,6 +1325,7 @@ mod tests {
                 raw,
                 Span::new(BytePos(offset), BytePos(offset + raw.len() as u32)),
                 &Default::default(),
+                &mut vec![],
             )
             .expect_err("stray comma before apparent delimiter");
             let comma = offset + raw.find(',').expect("comma in input") as u32;

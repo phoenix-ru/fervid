@@ -1,6 +1,6 @@
 //! Responsible for `<script>` and `<script setup>` transformations and analysis.
 
-use fervid_core::SfcScriptBlock;
+use fervid_core::{SfcScriptBlock, SfcScriptContent};
 use resolve_type::record_types;
 use setup::macros::collect_macros;
 use swc_core::{
@@ -58,13 +58,17 @@ pub fn transform_and_record_scripts(
     let mut script_module: Option<Box<Module>> = None;
     let mut script_default_export: Option<ObjectLit> = None;
 
-    if let Some(script_options_block) = script_options {
-        let mut module = script_options_block.content;
-
+    if let Some(SfcScriptBlock {
+        content: SfcScriptContent::Inline(mut module),
+        ..
+    }) = script_options
+    {
         let transform_result = transform_and_record_script_options_api(
             &mut module,
             AnalyzeOptions {
-                collect_top_level_stmts: script_setup.is_some(),
+                collect_top_level_stmts: script_setup
+                    .as_ref()
+                    .is_some_and(|block| block.content.is_inline()),
             },
             &mut ctx.bindings_helper,
             errors,
@@ -95,8 +99,12 @@ pub fn transform_and_record_scripts(
     //
 
     let mut setup_fn: Option<Box<Function>> = None;
-    if let Some(script_setup) = script_setup {
-        let setup_transform_result = transform_and_record_script_setup(ctx, script_setup, errors);
+    if let Some(SfcScriptBlock {
+        content: SfcScriptContent::Inline(script_setup),
+        ..
+    }) = script_setup
+    {
+        let setup_transform_result = transform_and_record_script_setup(ctx, *script_setup, errors);
 
         // TODO Push imports at module top or bottom? Or smart merge?
         // TODO Merge Vue imports produced by module transformation
@@ -131,37 +139,32 @@ pub fn transform_and_record_scripts(
 /// 3. If type-only macros found in phase 2, record the types from both the `<script>`s
 fn pretransform(
     ctx: &mut TransformSfcContext,
-    mut script_setup: Option<&mut SfcScriptBlock>,
-    mut script_options: Option<&mut SfcScriptBlock>,
+    script_setup: Option<&mut SfcScriptBlock>,
+    script_options: Option<&mut SfcScriptBlock>,
     errors: &mut Vec<TransformError>,
 ) {
+    let mut script_setup =
+        script_setup.and_then(|block| block.content.as_inline_mut().map(Box::as_mut));
+    let mut script_options =
+        script_options.and_then(|block| block.content.as_inline_mut().map(Box::as_mut));
+
     // 1.1. Imports in `<script>`
     if let Some(ref mut script_options) = script_options {
-        process_imports(
-            &mut script_options.content,
-            &mut ctx.bindings_helper,
-            false,
-            errors,
-        );
+        process_imports(script_options, &mut ctx.bindings_helper, false, errors);
     }
 
     let mut has_type_only_macros = false;
 
     if let Some(ref mut script_setup) = script_setup {
         // 1.2. Imports in `<script setup>`
-        process_imports(
-            &mut script_setup.content,
-            &mut ctx.bindings_helper,
-            true,
-            errors,
-        );
+        process_imports(script_setup, &mut ctx.bindings_helper, true, errors);
 
         // TODO Think of a way to apply multiple different AST transformations
         // Can it be done
 
         // 2.1. Walk `<script setup>` and gather the information about macro usage (variables, is type-only, etc.)
         // For `defineProps`, if variable declarator is not an identifier then record bound variables
-        let collect_macros_result = collect_macros(ctx, &script_setup.content, errors);
+        let collect_macros_result = collect_macros(ctx, script_setup, errors);
         has_type_only_macros = collect_macros_result.has_type_only_macros;
 
         // TODO
@@ -180,7 +183,7 @@ fn pretransform(
 
 #[cfg(test)]
 mod tests {
-    use swc_core::common::{SourceMap, Span, sync::Lrc};
+    use swc_core::common::{DUMMY_SP, SourceMap, Span, sync::Lrc};
     use swc_ecma_codegen::{Emitter, Node, text_writer::JsWriter};
 
     use super::*;
@@ -224,18 +227,20 @@ mod tests {
         }
 
         let script = SfcScriptBlock {
-            content: ts!(script_content),
+            content: SfcScriptContent::Inline(ts!(script_content)),
             lang: fervid_core::SfcScriptLang::Typescript,
             is_setup: false,
+            content_span: DUMMY_SP,
             span: Span {
                 lo: swc_core::common::BytePos(1),
                 hi: swc_core::common::BytePos(script_content.len() as u32 + 1),
             },
         };
         let script_setup = SfcScriptBlock {
-            content: ts!(script_setup_content),
+            content: SfcScriptContent::Inline(ts!(script_setup_content)),
             lang: fervid_core::SfcScriptLang::Typescript,
             is_setup: true,
+            content_span: DUMMY_SP,
             span: Span {
                 lo: swc_core::common::BytePos(script_content.len() as u32 + 2),
                 hi: swc_core::common::BytePos(script_setup_content.len() as u32 + 1),

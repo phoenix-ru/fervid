@@ -4,15 +4,15 @@
 // #[global_allocator]
 // static ALLOC: mimalloc_rust::GlobalMiMalloc = mimalloc_rust::GlobalMiMalloc;
 
-use std::{borrow::Cow, marker::PhantomData, rc::Rc, sync::Arc};
+use std::{borrow::Cow, marker::PhantomData, sync::Arc};
 
-use fervid_transform::{PropsDestructureConfig, TransformAssetUrlsConfig};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 use fervid::{CompileOptions, compile, errors::CompileError};
 use structs::{
-    BindingTypes, CompileResult, FervidCompileOptions, FervidJsCompiler, FervidJsCompilerOptions,
+    BindingTypes, CompileResult, CompilerSettings, FervidCompileOptions, FervidJsCompiler,
+    FervidJsCompilerOptions, FervidJsCompilerOutputOptions,
 };
 use swc_core::common::{BytePos, SourceMap, sync::Lrc};
 
@@ -23,11 +23,21 @@ mod structs;
 #[napi]
 impl FervidJsCompiler {
     #[napi(constructor)]
-    pub fn new(options: Option<FervidJsCompilerOptions>) -> Self {
-        let options = options.unwrap_or_default();
-        FervidJsCompiler {
-            options: Arc::new(options),
-        }
+    pub fn new(options: Option<FervidJsCompilerOptions>) -> Result<Self> {
+        Ok(Self {
+            settings: Arc::new(CompilerSettings::new(options.unwrap_or_default())?),
+        })
+    }
+
+    #[napi(getter)]
+    pub fn options(&self) -> FervidJsCompilerOptions {
+        self.settings.options.clone()
+    }
+
+    #[napi(setter)]
+    pub fn set_options(&mut self, options: FervidJsCompilerOptions) -> Result<()> {
+        self.settings = Arc::new(CompilerSettings::new(options)?);
+        Ok(())
     }
 
     #[napi]
@@ -38,7 +48,13 @@ impl FervidJsCompiler {
         options: FervidCompileOptions,
     ) -> Result<CompileResult<'_>> {
         let compiled = compile_impl(self, &source, &options)?;
-        Ok(convert(env, compiled, &options, &self.options, &source))
+        Ok(convert(
+            env,
+            compiled,
+            &options,
+            self.settings.options.output_options.as_ref(),
+            &source,
+        ))
     }
 
     #[napi]
@@ -63,41 +79,22 @@ fn compile_impl(
     source: &str,
     options: &FervidCompileOptions,
 ) -> Result<fervid::CompileResult> {
-    let props_destructure = match options.props_destructure {
-        Some(Either::A(true)) => Some(PropsDestructureConfig::True),
-        Some(Either::A(false)) => Some(PropsDestructureConfig::False),
-        Some(Either::B(ref s)) if s == "error" => Some(PropsDestructureConfig::Error),
-        _ => None,
-    };
-
-    let transform_asset_urls =
-        compiler
-            .options
-            .template
-            .as_ref()
-            .and_then(|v| match v.transform_asset_urls.as_ref() {
-                Some(Either::A(true)) => Some(TransformAssetUrlsConfig::EnabledDefault),
-                Some(Either::A(false)) => Some(TransformAssetUrlsConfig::Disabled),
-                Some(Either::B(options)) => Some(TransformAssetUrlsConfig::EnabledOptions(
-                    Rc::new(options.to_owned().into()),
-                )),
-                None => None,
-            });
-
-    // Normalize options to the ones defined in fervid
+    let settings = &compiler.settings;
     let compile_options = CompileOptions {
         filename: Cow::Borrowed(&options.filename),
-        id: Cow::Borrowed(&options.id),
-        is_prod: compiler.options.is_production,
+        id: options.id.as_deref().map(Cow::Borrowed),
+        parser_options: Some(&settings.parser_options),
+        is_prod: settings.options.is_production,
         is_custom_element: options.is_custom_element,
-        props_destructure,
-        ssr: compiler.options.ssr,
+        inline_template: options.inline_template,
+        props_destructure: settings.props_destructure,
+        ssr: settings.options.ssr,
         gen_default_as: options
             .gen_default_as
             .as_ref()
             .map(|v| Cow::Borrowed(v.as_str())),
-        source_map: compiler.options.source_map,
-        transform_asset_urls,
+        source_map: settings.options.source_map,
+        transform_asset_urls: Some(settings.transform_asset_urls.clone()),
     };
 
     compile(source, compile_options).map_err(|e| Error::from_reason(e.to_string()))
@@ -107,7 +104,7 @@ fn convert<'env>(
     env: Env,
     mut result: fervid::CompileResult,
     options: &FervidCompileOptions,
-    compiler_options: &FervidJsCompilerOptions,
+    output_options: Option<&FervidJsCompilerOutputOptions>,
     source: &str,
 ) -> CompileResult<'env> {
     // Serialize bindings if requested
@@ -135,7 +132,7 @@ fn convert<'env>(
             .into_iter()
             .map(|asset| asset.into())
             .collect(),
-        errors: convert_errors(result.errors, compiler_options, source),
+        errors: convert_errors(result.errors, output_options, source),
         styles: result
             .styles
             .into_iter()
@@ -147,16 +144,14 @@ fn convert<'env>(
 
 fn convert_errors(
     compile_errors: Vec<CompileError>,
-    compiler_options: &FervidJsCompilerOptions,
+    output_options: Option<&FervidJsCompilerOutputOptions>,
     source: &str,
 ) -> Vec<SerializedError> {
     let mut errors: Vec<SerializedError> = compile_errors.into_iter().map(Into::into).collect();
 
-    let Some(ref diagnostics) = compiler_options.diagnostics else {
-        return errors;
-    };
-
-    if let Some(true) = diagnostics.error_lines_columns {
+    if !errors.is_empty()
+        && output_options.is_some_and(|options| options.error_lines_columns == Some(true))
+    {
         let cm: Lrc<SourceMap> = Default::default();
         cm.new_source_file(
             Lrc::new(swc_core::common::FileName::Anon),
@@ -197,7 +192,7 @@ impl<'env> Task for CompileTask<'env> {
             env,
             result,
             &self.options,
-            &self.compiler.options,
+            self.compiler.settings.options.output_options.as_ref(),
             &self.input,
         ))
     }

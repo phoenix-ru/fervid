@@ -495,11 +495,18 @@ async fn main() {
     Server::new(stdin, stdout, socket).serve(service).await;
 }
 
+/// Converts a zero-based byte offset to the default LSP UTF-16 position
 fn offset_to_position(offset: usize, rope: &Rope) -> Option<Position> {
-    let line = rope.try_char_to_line(offset).ok()?;
+    let char_offset = rope.try_byte_to_char(offset).ok()?;
+    let line = rope.try_char_to_line(char_offset).ok()?;
     let first_char_of_line = rope.try_line_to_char(line).ok()?;
-    let column = offset - first_char_of_line;
-    Some(Position::new(line as u32, column as u32))
+    let utf16_offset = rope.try_char_to_utf16_cu(char_offset).ok()?;
+    let first_utf16_of_line = rope.try_char_to_utf16_cu(first_char_of_line).ok()?;
+    let column = utf16_offset - first_utf16_of_line;
+    Some(Position::new(
+        line.try_into().ok()?,
+        column.try_into().ok()?,
+    ))
 }
 
 // fn position_to_offset(position: Position, rope: &Rope) -> Option<usize> {

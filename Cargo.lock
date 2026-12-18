@@ -324,7 +324,7 @@ dependencies = [
  "chrono",
  "either",
  "itertools 0.13.0",
- "nom 7.1.3",
+ "nom",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -723,6 +723,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "enum-as-inner"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "enum_dispatch"
 version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -830,7 +842,7 @@ dependencies = [
  "swc_css_prefixer",
  "swc_ecma_ast 23.0.1",
  "swc_ecma_parser 39.1.1",
- "swc_html_ast 21.0.1",
+ "swc_html_ast",
  "thiserror 2.0.21",
 ]
 
@@ -907,9 +919,7 @@ dependencies = [
  "fervid_core",
  "fervid_parser",
  "fervid_transform",
- "nom 8.0.0",
  "swc_core",
- "swc_ecma_parser 48.0.0",
 ]
 
 [[package]]
@@ -932,6 +942,7 @@ dependencies = [
 name = "fervid_core"
 version = "0.2.0"
 dependencies = [
+ "enum-as-inner",
  "flagset",
  "fxhash",
  "phf 0.14.0",
@@ -1004,11 +1015,12 @@ name = "fervid_parser"
 version = "0.2.0"
 dependencies = [
  "fervid_core",
+ "fxhash",
+ "memchr",
  "swc_core",
  "swc_ecma_lexer",
  "swc_ecma_parser 48.0.0",
- "swc_html_ast 28.0.0",
- "swc_html_parser",
+ "swc_html_utils",
 ]
 
 [[package]]
@@ -1908,15 +1920,6 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
-]
-
-[[package]]
-name = "nom"
-version = "8.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -2931,6 +2934,7 @@ dependencies = [
  "swc_common 28.0.0",
  "swc_ecma_ast 31.0.0",
  "swc_ecma_transforms_base",
+ "swc_ecma_utils",
  "swc_ecma_visit",
 ]
 
@@ -3338,31 +3342,6 @@ dependencies = [
  "string_enum 1.0.2",
  "swc_atoms 9.0.3",
  "swc_common 21.0.2",
-]
-
-[[package]]
-name = "swc_html_ast"
-version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebba8931811e01083e01aae696e7bbd99c39fc652d7af26648d518728ecc4e9d"
-dependencies = [
- "is-macro",
- "string_enum 2.0.0",
- "swc_atoms 11.0.0",
- "swc_common 28.0.0",
-]
-
-[[package]]
-name = "swc_html_parser"
-version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f6febb442a8cad242da1ae00a28bde28a51c9c3c64b06d293e3348ba1a7af58"
-dependencies = [
- "rustc-hash",
- "swc_atoms 11.0.0",
- "swc_common 28.0.0",
- "swc_html_ast 28.0.0",
- "swc_html_utils",
 ]
 
 [[package]]

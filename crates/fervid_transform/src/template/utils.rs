@@ -144,9 +144,9 @@ pub fn to_valid_asset_id(name: &str, asset_type: &str) -> String {
     out
 }
 
-/// Wraps `expr` to `$event => (expr)`
+/// Wraps `expr` or arrow body to `$event => (expr)`
 #[inline]
-pub fn wrap_in_event_arrow(expr: Box<Expr>) -> Box<Expr> {
+pub fn wrap_in_event_arrow(body: Box<ArrowFunctionBody>) -> Box<Expr> {
     let evt_param = Pat::Ident(BindingIdent {
         id: Ident {
             span: DUMMY_SP,
@@ -161,7 +161,7 @@ pub fn wrap_in_event_arrow(expr: Box<Expr>) -> Box<Expr> {
         span: DUMMY_SP,
         ctxt: Default::default(),
         params: vec![evt_param],
-        body: Box::new(ArrowFunctionBody::Expr(expr)),
+        body,
         is_async: false,
         is_generator: false,
         type_params: None,

@@ -184,6 +184,7 @@ mod tests {
                 update_handler: None,
                 modifiers: Vec::new(),
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"{modelValue:_ctx.foo,"onUpdate:modelValue":$event=>_ctx.foo=$event}"#,
         );
@@ -199,6 +200,7 @@ mod tests {
                 update_handler: None,
                 modifiers: Vec::new(),
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"{simple:_ctx.foo,"onUpdate:simple":$event=>_ctx.foo=$event}"#,
         );
@@ -211,6 +213,7 @@ mod tests {
                 update_handler: None,
                 modifiers: Vec::new(),
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"{modelValue:_ctx.bar,"onUpdate:modelValue":$event=>_ctx.bar=$event}"#,
         );
@@ -223,6 +226,7 @@ mod tests {
                 update_handler: None,
                 modifiers: Vec::new(),
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"{"model-value":_ctx.baz,"onUpdate:modelValue":$event=>_ctx.baz=$event}"#,
         );
@@ -238,6 +242,7 @@ mod tests {
                 update_handler: None,
                 modifiers: vec!["lazy".into(), "trim".into()],
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"{modelValue:_ctx.foo,"onUpdate:modelValue":$event=>_ctx.foo=$event,modelModifiers:{lazy:true,trim:true}}"#,
         );
@@ -250,6 +255,7 @@ mod tests {
                 update_handler: None,
                 modifiers: vec!["custom-modifier".into()],
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"{modelValue:_ctx.foo,"onUpdate:modelValue":$event=>_ctx.foo=$event,modelModifiers:{"custom-modifier":true}}"#,
         );
@@ -262,6 +268,7 @@ mod tests {
                 update_handler: None,
                 modifiers: vec!["custom-modifier".into()],
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"{"foo-bar":_ctx.bazQux,"onUpdate:fooBar":$event=>_ctx.bazQux=$event,"foo-barModifiers":{"custom-modifier":true}}"#,
         );
@@ -277,6 +284,7 @@ mod tests {
                 update_handler: None,
                 modifiers: Vec::new(),
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"_normalizeProps({[_ctx.foo]:_ctx.bar,["onUpdate:"+_ctx.foo]:$event=>_ctx.bar=$event})"#,
         );
@@ -289,6 +297,7 @@ mod tests {
                 update_handler: None,
                 modifiers: vec!["baz".into()],
                 span: DUMMY_SP,
+                spans: None,
             }],
             r#"_normalizeProps({[_ctx.foo]:_ctx.bar,["onUpdate:"+_ctx.foo]:$event=>_ctx.bar=$event,[_ctx.foo+"Modifiers"]:{baz:true}})"#,
         );

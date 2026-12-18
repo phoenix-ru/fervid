@@ -2,6 +2,7 @@ mod components;
 mod dynamic_component;
 mod elements;
 mod keepalive;
+mod props;
 mod slot_outlet;
 mod suspense;
 mod teleport;

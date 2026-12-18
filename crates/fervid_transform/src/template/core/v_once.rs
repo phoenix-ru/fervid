@@ -64,7 +64,7 @@ mod tests {
     use crate::{
         TransformSfcContext,
         template::{core::v_for::pre_transform_for, node_transforms::TransformNodeState},
-        test_utils::{element_from_tag, js, pat},
+        test_utils::{NAME_ONLY_DIRECTIVE, element_from_tag, js, pat},
     };
 
     use super::{post_transform_once, pre_transform_once};
@@ -73,8 +73,9 @@ mod tests {
     fn caches_for_codegen_after_structural_replacement() {
         let mut element = element_from_tag("div");
         element.starting_tag.directives = Some(Box::new(VueDirectives {
-            v_once: Some(()),
+            v_once: Some(NAME_ONLY_DIRECTIVE),
             v_for: Some(VForDirective {
+                spans: None,
                 parse_result: Box::new(ForParseResult {
                     source: js("items"),
                     value: pat("item"),

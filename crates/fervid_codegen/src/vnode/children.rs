@@ -154,14 +154,14 @@ impl CodegenContext {
         // "slot-name": withCtx((props) => [child1, child2])
         PropOrSpread::Prop(Box::new(Prop::KeyValue(KeyValueProp {
             key: str_or_expr_to_propname(slot.name.to_owned(), DUMMY_SP),
-            value: self.generate_slot_function(element_node, slot.props.as_deref(), &slot.source),
+            value: self.generate_slot_function(element_node, &slot.props, &slot.source),
         })))
     }
 
     fn generate_slot_function(
         &mut self,
         element_node: &ElementNode,
-        props: Option<&Pat>,
+        props: &[Pat],
         source: &SlotSource,
     ) -> Box<Expr> {
         let slot_children = get_slot_source_nodes(element_node, source);
@@ -186,7 +186,7 @@ impl CodegenContext {
         let arrow = Expr::Arrow(ArrowExpr {
             span: DUMMY_SP,
             ctxt: Default::default(),
-            params: props.cloned().into_iter().collect(),
+            params: props.to_vec(),
             body: Box::new(ArrowFunctionBody::Expr(Box::new(body))),
             is_async: false,
             is_generator: false,
@@ -311,11 +311,7 @@ impl CodegenContext {
                     span: DUMMY_SP,
                     sym: "fn".into(),
                 }),
-                value: self.generate_slot_function(
-                    element_node,
-                    slot.props.as_deref(),
-                    &slot.source,
-                ),
+                value: self.generate_slot_function(element_node, &slot.props, &slot.source),
             }))),
         ];
 

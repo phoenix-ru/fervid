@@ -88,6 +88,11 @@ pub struct VModelExpressionTransformResult {
 pub trait BindingsHelperTransform {
     fn transform_expr(&mut self, expr: &mut Expr, scope_to_use: u32) -> BindingTransformMetadata;
     fn transform_pat(&mut self, pat: &mut Pat, scope_to_use: u32) -> BindingTransformMetadata;
+    fn transform_params(
+        &mut self,
+        params: &mut [Pat],
+        scope_to_use: u32,
+    ) -> BindingTransformMetadata;
     fn get_var_binding_type(&mut self, starting_scope: u32, variable: &FervidAtom) -> BindingTypes;
 }
 
@@ -98,7 +103,15 @@ impl BindingsHelperTransform for BindingsHelper {
     }
 
     fn transform_pat(&mut self, pat: &mut Pat, scope_to_use: u32) -> BindingTransformMetadata {
-        transform_pat(self, pat, scope_to_use)
+        self.transform_params(std::slice::from_mut(pat), scope_to_use)
+    }
+
+    fn transform_params(
+        &mut self,
+        params: &mut [Pat],
+        scope_to_use: u32,
+    ) -> BindingTransformMetadata {
+        transform_params(self, params, scope_to_use)
     }
 
     fn get_var_binding_type(&mut self, starting_scope: u32, variable: &FervidAtom) -> BindingTypes {
@@ -200,9 +213,9 @@ fn transform_expr_with_mode(
     }
 }
 
-fn transform_pat(
+fn transform_params(
     bindings_helper: &mut BindingsHelper,
-    pat: &mut Pat,
+    params: &mut [Pat],
     scope_to_use: u32,
 ) -> BindingTransformMetadata {
     let is_inline = bindings_helper.template_generation_mode.is_inline();
@@ -223,8 +236,7 @@ fn transform_pat(
         should_consume_update_expr: false,
     };
 
-    extract_variables_from_pat(pat, &mut visitor.local_vars, true);
-    visitor.visit_parameter_pattern(pat);
+    visitor.visit_parameter_patterns(params);
 
     BindingTransformMetadata {
         has_js_bindings: visitor.has_js_bindings,
@@ -472,16 +484,7 @@ impl<'s> VisitMut for TransformVisitor<'s> {
             Expr::Arrow(arrow_expr) => {
                 let old_len = self.local_vars.len();
 
-                // Add the temporary variables
-                self.local_vars.reserve(arrow_expr.params.len());
-                for param in arrow_expr.params.iter() {
-                    extract_variables_from_pat(param, &mut self.local_vars, true);
-                }
-
-                // Visit the arrow params
-                for param in &mut arrow_expr.params {
-                    self.visit_parameter_pattern(param);
-                }
+                self.visit_parameter_patterns(&mut arrow_expr.params);
 
                 // Transform the arrow body
                 arrow_expr.body.visit_mut_with(self);
@@ -1089,6 +1092,17 @@ impl TransformVisitor<'_> {
     /// ```
     /// That in turn means that we should also first collect parameter names,
     /// and only then do our transformation (i.e. call this function after collection).
+    fn visit_parameter_patterns(&mut self, params: &mut [Pat]) {
+        // Defaults may reference bindings from other parameters
+        self.local_vars.reserve(params.len());
+        for param in params.iter() {
+            extract_variables_from_pat(param, &mut self.local_vars, true);
+        }
+        for param in params {
+            self.visit_parameter_pattern(param);
+        }
+    }
+
     fn visit_parameter_pattern(&mut self, pat: &mut Pat) {
         match pat {
             Pat::Ident(_) | Pat::Invalid(_) => {}

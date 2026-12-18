@@ -310,7 +310,6 @@ mod tests {
         ExpressionPropNameNode, JsChildNode, Node, Property, PropsExpression, SfcTemplateBlock,
         StrOrExpr, TemplateGenerationMode, VModelDirective, VNodeCall, VueImports, fervid_atom,
     };
-    use fervid_parser::SfcParser;
     use smallvec::smallvec;
     use swc_core::{common::DUMMY_SP, ecma::ast::PropName};
 
@@ -764,7 +763,9 @@ mod tests {
         let template = core_template(r#"<input v-model:[value]="model" />"#, false);
         let vnode = vnode(
             template
-                .roots
+                .content
+                .as_inline()
+                .expect("inline template")
                 .first()
                 .expect("dynamic model must have a root"),
         );
@@ -800,7 +801,9 @@ mod tests {
         let template = core_template(r#"<input v-model="foo" />"#, true);
         let vnode = vnode(
             template
-                .roots
+                .content
+                .as_inline()
+                .expect("inline template")
                 .first()
                 .expect("cached model must have a root"),
         );
@@ -819,7 +822,9 @@ mod tests {
     fn for_scope_update_handler_dynamic_props() {
         let template = core_template(r#"<input v-for="i in list" v-model="foo[i]" />"#, true);
         let Node::For(for_node) = template
-            .roots
+            .content
+            .as_inline()
+            .expect("inline template")
             .first()
             .expect("v-for model must have a root")
         else {
@@ -846,7 +851,12 @@ mod tests {
     #[test]
     fn once_does_not_cache_update_handler() {
         let template = core_template(r#"<div v-once><input v-model="foo" /></div>"#, true);
-        let Node::Element(root) = template.roots.first().expect("once model must have a root")
+        let Node::Element(root) = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .first()
+            .expect("once model must have a root")
         else {
             panic!("once root must be an element")
         };
@@ -873,7 +883,12 @@ mod tests {
             r#"<Comp v-slot="{ foo }"><input v-model="foo.bar"/></Comp>"#,
             false,
         );
-        let Node::Element(component) = template.roots.first().expect("slot model must have a root")
+        let Node::Element(component) = template
+            .content
+            .as_inline()
+            .expect("inline template")
+            .first()
+            .expect("slot model must have a root")
         else {
             panic!("slot root must be a component element")
         };
@@ -902,7 +917,9 @@ mod tests {
             let template = core_template(source, false);
             let vnode = vnode(
                 template
-                    .roots
+                    .content
+                    .as_inline()
+                    .expect("inline template")
                     .first()
                     .expect("component model must have a root"),
             );
@@ -914,12 +931,11 @@ mod tests {
 
     fn core_template(source: &str, cache_handlers: bool) -> SfcTemplateBlock {
         let source = format!("<template>{source}</template>");
-        let mut errors = vec![];
-        let descriptor = SfcParser::new(&source, &mut errors)
-            .parse_sfc()
-            .expect("upstream model template must parse");
-        assert!(errors.is_empty(), "{errors:?}");
-        let mut template = descriptor.template.expect("model template must exist");
+        let parsed = fervid_parser::parse_sfc(&source).expect("upstream model template must parse");
+        let mut template = parsed
+            .descriptor
+            .template
+            .expect("model template must exist");
         let mut ctx = TransformSfcContext::anonymous();
         ctx.cache_handlers = cache_handlers;
         ctx.directive_transforms = DirectiveTransformsProvider::Base(BaseDirectiveTransform);
@@ -969,6 +985,7 @@ mod tests {
                 .map(|modifier| (*modifier).into())
                 .collect(),
             span: DUMMY_SP,
+            spans: None,
         }
     }
 

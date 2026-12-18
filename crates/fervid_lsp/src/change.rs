@@ -5,12 +5,12 @@ use crate::{
     structs::{Backend, DocumentAnalysis, TextDocumentItem},
 };
 use fervid_core::{SfcDescriptor, compute_scope_id};
-use fervid_parser::{ParseError, SfcParser};
+use fervid_parser::{ParseError, parse_sfc};
 use fervid_transform::{TransformSfcOptions, transform_sfc};
 use ropey::Rope;
-use swc_core::common::Spanned;
+use swc_core::common::{Span, Spanned};
 use tokio::task;
-use tower_lsp::lsp_types::{Diagnostic, Range};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
 pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
     let uri_key = params.uri.to_string();
@@ -20,25 +20,11 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
     backend.document_map.insert(uri_key.clone(), rope.clone());
 
     // 2. Parse SFC (sync) and publish diagnostics immediately
-    let (sfc_opt, sfc_parsing_errors) = parse(params.text);
-
-    let diagnostics = sfc_parsing_errors
-        .into_iter()
-        .filter_map(|parse_error| {
-            let message = parse_error.kind.to_string();
-            let span = parse_error.span;
-            let start_position = offset_to_position(span.lo.0 as usize, &rope)?;
-            let end_position = offset_to_position(span.hi.0 as usize, &rope)?;
-            Some(Diagnostic::new_simple(
-                Range::new(start_position, end_position),
-                message,
-            ))
-        })
-        .collect::<Vec<_>>();
+    let (sfc_opt, mut diagnostics) = parse(params.text, &rope);
 
     backend
         .client
-        .publish_diagnostics(params.uri.clone(), diagnostics, params.version)
+        .publish_diagnostics(params.uri.clone(), diagnostics.clone(), params.version)
         .await;
 
     // 3.1. If parse failed, do NOT overwrite previous ast/analysis
@@ -62,6 +48,7 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
             let transform_options = TransformSfcOptions {
                 is_prod: true,
                 is_ce: false,
+                inline_template: sfc.script_setup.is_some(),
                 props_destructure: fervid_transform::PropsDestructureConfig::True,
                 scope_id: &file_hash,
                 filename: &uri_key,
@@ -88,19 +75,15 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
         };
 
         if !transform_errors.is_empty() {
-            let diagnostics = transform_errors
-                .into_iter()
-                .filter_map(|transform_error| {
-                    let message = transform_error.to_string();
-                    let span = transform_error.span();
-                    let start_position = offset_to_position(span.lo.0 as usize, &rope)?;
-                    let end_position = offset_to_position(span.hi.0 as usize, &rope)?;
-                    Some(Diagnostic::new_simple(
-                        Range::new(start_position, end_position),
-                        message,
-                    ))
+            // Publishing replaces the previous diagnostics, including parser warnings
+            diagnostics.extend(transform_errors.into_iter().filter_map(|error| {
+                Some(Diagnostic {
+                    range: span_to_range(error.span(), &rope)?,
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    message: error.to_string(),
+                    ..Diagnostic::default()
                 })
-                .collect::<Vec<_>>();
+            }));
 
             client
                 .publish_diagnostics(params.uri.clone(), diagnostics, params.version)
@@ -120,17 +103,117 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
     });
 }
 
-fn parse(input: &str) -> (Option<SfcDescriptor>, Vec<ParseError>) {
-    let mut sfc_parsing_errors = Vec::new();
-
-    let mut parser = SfcParser::new(input, &mut sfc_parsing_errors);
-    let sfc = match parser.parse_sfc() {
-        Ok(sfc) => Some(sfc),
-        Err(e) => {
-            sfc_parsing_errors.push(e);
-            None
+fn parse(input: &str, rope: &Rope) -> (Option<SfcDescriptor>, Vec<Diagnostic>) {
+    let (descriptor, errors, warnings) = match parse_sfc(input) {
+        Ok(parsed) => (Some(parsed.descriptor), Vec::new(), parsed.warnings),
+        Err(mut failure) => {
+            failure.diagnostics.extend(failure.stopped_by);
+            (None, failure.diagnostics, failure.partial.warnings)
         }
     };
 
-    (sfc, sfc_parsing_errors)
+    let diagnostic = |error: ParseError, severity| {
+        Some(Diagnostic {
+            range: span_to_range(error.span, rope)?,
+            severity: Some(severity),
+            message: error.kind.to_string(),
+            ..Diagnostic::default()
+        })
+    };
+    let diagnostics = errors
+        .into_iter()
+        .filter_map(|error| diagnostic(error, DiagnosticSeverity::ERROR))
+        .chain(
+            warnings
+                .into_iter()
+                .filter_map(|warning| diagnostic(warning, DiagnosticSeverity::WARNING)),
+        )
+        .collect();
+    (descriptor, diagnostics)
+}
+
+fn span_to_range(span: Span, rope: &Rope) -> Option<Range> {
+    if span.is_dummy() {
+        return Some(Range::default());
+    }
+
+    // `parse_sfc` uses one-based SWC byte positions
+    Some(Range::new(
+        offset_to_position(span.lo.0.checked_sub(1)? as usize, rope)?,
+        offset_to_position(span.hi.0.checked_sub(1)? as usize, rope)?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use fervid_parser::ParseErrorKind;
+    use tower_lsp::lsp_types::Position;
+
+    use super::*;
+
+    #[test]
+    fn recoverable_error_uses_utf16_columns_and_blocks_transform() {
+        let source = "<template>\n  😀<div v-html/>\n</template>";
+        let (descriptor, errors) = parse(source, &Rope::from_str(source));
+        assert!(descriptor.is_none());
+        let [error] = errors.as_slice() else {
+            panic!("expected one parser diagnostic, got {errors:?}");
+        };
+        assert_eq!(
+            error.message,
+            ParseErrorKind::DirectiveMissingValue.to_string()
+        );
+        assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(
+            error.range,
+            Range::new(Position::new(1, 9), Position::new(1, 15))
+        );
+    }
+
+    #[test]
+    fn warning_uses_utf16_columns_without_blocking_transform() {
+        let source = "<template>\n  😀<div :id.typo=\"id\"/>\n</template>";
+        let (descriptor, diagnostics) = parse(source, &Rope::from_str(source));
+        assert!(descriptor.is_some());
+        let [warning] = diagnostics.as_slice() else {
+            panic!("expected one parser warning, got {diagnostics:?}");
+        };
+        assert_eq!(
+            warning.message,
+            ParseErrorKind::VBindUnknownModifier.to_string()
+        );
+        assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(
+            warning.range,
+            Range::new(Position::new(1, 13), Position::new(1, 17))
+        );
+    }
+
+    #[test]
+    fn stopping_error_keeps_earlier_errors_and_warnings() {
+        let source =
+            "<template><div :id.typo=\"id\"/></template><template/><style lang=\"unfinished";
+        let (descriptor, diagnostics) = parse(source, &Rope::from_str(source));
+        assert!(descriptor.is_none());
+        assert_eq!(
+            diagnostics
+                .into_iter()
+                .map(|diagnostic| (diagnostic.message, diagnostic.severity))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    ParseErrorKind::DuplicateTemplate.to_string(),
+                    Some(DiagnosticSeverity::ERROR),
+                ),
+                (
+                    ParseErrorKind::UnexpectedEof.to_string(),
+                    Some(DiagnosticSeverity::ERROR),
+                ),
+                (
+                    ParseErrorKind::VBindUnknownModifier.to_string(),
+                    Some(DiagnosticSeverity::WARNING),
+                ),
+            ]
+        );
+    }
 }

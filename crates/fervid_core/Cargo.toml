@@ -11,6 +11,7 @@ keywords = ["vue3", "SFC", "compiler"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+enum-as-inner = "0.6.1"
 flagset = { workspace = true }
 fxhash = { workspace = true }
 phf = { workspace = true }

@@ -9,7 +9,7 @@ mod utils;
 mod vue_builtins;
 mod vue_imports;
 
-pub use all_html_tags::is_html_tag;
+pub use all_html_tags::is_native_tag;
 pub use ast::*;
 pub use bindings::*;
 pub use sfc::*;

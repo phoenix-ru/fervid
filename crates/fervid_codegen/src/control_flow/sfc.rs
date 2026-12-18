@@ -28,21 +28,16 @@ impl CodegenContext {
         // #11: Optimization: multiple template roots
         // and all are text nodes (must be ensured by Transformer),
         // generate node sequence
-        match sfc_template.roots.len() {
-            0 => None,
-            1 => {
+        let roots = sfc_template.content.as_inline()?;
+        match roots.as_slice() {
+            [] => None,
+            [first_child] => {
                 // Generate the only child
-                let first_child = &sfc_template.roots[0];
                 Some(self.generate_node(first_child, true))
             }
             _ => {
                 let mut out = Vec::new();
-                self.generate_node_sequence(
-                    &mut sfc_template.roots.iter(),
-                    &mut out,
-                    sfc_template.roots.len(),
-                    true,
-                );
+                self.generate_node_sequence(&mut roots.iter(), &mut out, roots.len(), true);
 
                 out.pop()
             }
@@ -572,10 +567,21 @@ impl CodegenContext {
     where
         T: Node + VisitWith<IdentCollector>,
     {
-        // Emitting the result requires some setup with SWC
         let cm: Lrc<SourceMap> = Default::default();
-        cm.new_source_file(Lrc::new(filename.to_owned()), source.to_owned());
+        cm.new_source_file(Lrc::new(filename), source.to_owned());
+        Self::stringify_with_source_map(module, cm, generate_source_map, minify)
+    }
 
+    /// Emits code using the source map that owns the module's spans.
+    pub fn stringify_with_source_map<T>(
+        module: &T,
+        cm: Lrc<SourceMap>,
+        generate_source_map: bool,
+        minify: bool,
+    ) -> (String, Option<String>)
+    where
+        T: Node + VisitWith<IdentCollector>,
+    {
         let mut source_map_buf = vec![];
 
         let generated = {
@@ -617,7 +623,6 @@ impl CodegenContext {
                 &source_map_buf,
                 None,
                 SourceMapConfig {
-                    source_file_name: Some(filename.to_string().as_str()),
                     names: &source_map_names,
                 },
             );
@@ -634,16 +639,11 @@ impl CodegenContext {
 }
 
 struct SourceMapConfig<'a> {
-    source_file_name: Option<&'a str>,
     names: &'a FxHashMap<BytePos, FervidAtom>,
 }
 
 impl SourceMapGenConfig for SourceMapConfig<'_> {
     fn file_name_to_source(&self, f: &FileName) -> String {
-        if let Some(file_name) = self.source_file_name {
-            return file_name.to_string();
-        }
-
         f.to_string()
     }
 
@@ -676,15 +676,19 @@ mod tests {
     };
     use swc_core::common::DUMMY_SP;
 
-    use crate::{context::CodegenContext, test_utils::to_str};
+    use crate::{
+        context::CodegenContext,
+        test_utils::{NAME_ONLY_DIRECTIVE, to_str},
+    };
 
     // Vue source: https://github.com/vuejs/core/blob/68f25a4a1957710de71731702bd42e05535f494b/packages/compiler-core/src/transform.ts#L378-L400
     #[test]
     fn multiple_sfc_roots_generate_fragment_instead_of_template_element() {
         // <template><div /><span /></template>
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![element("div"), element("span")],
+            content: fervid_core::SfcTemplateContent::Inline(vec![element("div"), element("span")]),
             span: DUMMY_SP,
         };
 
@@ -708,13 +712,14 @@ mod tests {
             panic!("test helper should create an element");
         };
         native_template.starting_tag.directives = Some(Box::new(VueDirectives {
-            v_cloak: Some(()),
+            v_cloak: Some(NAME_ONLY_DIRECTIVE),
             ..Default::default()
         }));
         native_template.children.push(element("div"));
         let mut template = SfcTemplateBlock {
+            content_span: DUMMY_SP,
             lang: "html".into(),
-            roots: vec![Node::Element(native_template)],
+            content: fervid_core::SfcTemplateContent::Inline(vec![Node::Element(native_template)]),
             span: DUMMY_SP,
         };
 
@@ -735,6 +740,7 @@ mod tests {
         let options = fervid_transform::TransformSfcOptions {
             is_prod: false,
             is_ce: false,
+            inline_template: false,
             props_destructure: Default::default(),
             scope_id: "",
             filename: "anonymous.vue",

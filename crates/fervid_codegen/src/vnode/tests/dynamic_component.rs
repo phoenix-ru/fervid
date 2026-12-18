@@ -113,7 +113,8 @@ fn it_generates_component_builtin_named_slot() {
                     directives: Some(Box::new(VueDirectives {
                         v_slot: Some(VSlotDirective {
                             slot_name: Some("named".into()),
-                            value: None,
+                            value: Vec::new(),
+                            spans: None,
                         }),
                         ..Default::default()
                     })),
@@ -154,7 +155,8 @@ fn it_generates_full_component_builtin() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: Some("named".into()),
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),

@@ -55,12 +55,12 @@ let value = INITIAL,
     isProduction = true
 
 // Initialize the compiler
-const diagnostics = { errorLinesColumns: true }
-let compiler = new Compiler({ isProduction, diagnostics })
+const outputOptions = { errorLinesColumns: true }
+let compiler = new Compiler({ isProduction, outputOptions })
 function reinitializeCompiler() {
     compiler = new Compiler({
         isProduction,
-        diagnostics,
+        outputOptions,
     })
 }
 

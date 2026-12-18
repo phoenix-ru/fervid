@@ -22,10 +22,9 @@ describe('compiler: v-html transform', () => {
     expect(code).toMatchSnapshot()
   })
   it('should raise error if has no expression', () => {
-    const { errors } = compileTemplate(`<div v-html></div>`)
+    const { code, errors } = compileTemplate(`<div v-html></div>`)
     // Fervid reports missing directive expressions during parsing
-    expect(errors).toEqual(
-      expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('DirectiveSyntax') })]),
-    )
+    expect(errors).toMatchObject([{ message: expect.stringContaining('DirectiveMissingValue') }])
+    expect(code).toBe('')
   })
 })

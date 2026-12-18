@@ -81,9 +81,11 @@ fn compile_sfc(source: &str, is_prod: bool) -> CompileResult {
         source,
         CompileOptions {
             filename: "RestBindings.vue".into(),
-            id: "rest-bindings".into(),
+            id: Some("rest-bindings".into()),
+            parser_options: None,
             is_prod: Some(is_prod),
             is_custom_element: Some(false),
+            inline_template: None,
             ssr: Some(false),
             props_destructure: None,
             transform_asset_urls: None,

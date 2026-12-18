@@ -1,6 +1,6 @@
 use fervid_core::{
     CompoundExpressionPropNameNode, ConstantTypes, ElementNode, ExpressionNode,
-    ExpressionPropNameNode, FervidAtom, JsChildNode, Property, SimpleExpressionNode,
+    ExpressionPropNameNode, FervidAtom, IntoIdent, JsChildNode, Property, SimpleExpressionNode,
     SimpleExpressionPropNameNode, StrOrExpr, VBindDirective, VueImports, fervid_atom,
 };
 use swc_core::{
@@ -136,6 +136,7 @@ fn camelize_expr(ctx: &mut TransformSfcContext, expr: Box<Expr>) -> Box<Expr> {
         .bindings_helper
         .helper(VueImports::Camelize)
         .as_atom()
+        .into_ident()
         .into();
 
     Box::new(Expr::Call(CallExpr {

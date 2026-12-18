@@ -103,7 +103,8 @@ fn it_generates_default_slot() {
                     directives: Some(Box::new(VueDirectives {
                         v_slot: Some(VSlotDirective {
                             slot_name: Some("default".into()),
-                            value: None,
+                            value: Vec::new(),
+                            spans: None,
                         }),
                         ..Default::default()
                     })),
@@ -146,7 +147,8 @@ fn it_generates_named_slot() {
                     directives: Some(Box::new(VueDirectives {
                         v_slot: Some(VSlotDirective {
                             slot_name: Some("foo-bar".into()),
-                            value: None,
+                            value: Vec::new(),
+                            spans: None,
                         }),
                         ..Default::default()
                     })),
@@ -191,7 +193,8 @@ fn it_generates_multiple_named_slots() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: Some("foo-bar".into()),
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),
@@ -203,6 +206,7 @@ fn it_generates_multiple_named_slots() {
                             template_scope: 0,
                             patch_flag: true,
                             span: DUMMY_SP,
+                            spans: None,
                         }),
                     ],
                 )),
@@ -213,7 +217,8 @@ fn it_generates_multiple_named_slots() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: Some("baz".into()),
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),
@@ -268,7 +273,8 @@ fn it_generates_mixed_slots() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: Some("foo-bar".into()),
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),
@@ -301,7 +307,8 @@ fn it_generates_mixed_slots() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: None,
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),
@@ -325,7 +332,8 @@ fn it_generates_mixed_slots() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: Some("foo-bar".into()),
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),
@@ -358,7 +366,8 @@ fn it_generates_mixed_slots() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: Some("foo-bar".into()),
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),
@@ -404,7 +413,8 @@ fn it_generates_mixed_slots_multiple() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: Some("foo-bar".into()),
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),
@@ -418,7 +428,8 @@ fn it_generates_mixed_slots_multiple() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: None,
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),
@@ -442,7 +453,8 @@ fn it_generates_mixed_slots_multiple() {
                         directives: Some(Box::new(VueDirectives {
                             v_slot: Some(VSlotDirective {
                                 slot_name: Some("baz".into()),
-                                value: None,
+                                value: Vec::new(),
+                                spans: None,
                             }),
                             ..Default::default()
                         })),

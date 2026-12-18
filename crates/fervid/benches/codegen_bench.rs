@@ -12,11 +12,9 @@ fn codegen_benchmark(c: &mut Criterion) {
             BenchmarkId::new("codegen: generate CSR+DEV", name),
             &component,
             |b, component| {
-                let mut errors = Vec::new();
-                let mut parser = fervid_parser::SfcParser::new(component, &mut errors);
-                let res = parser.parse_sfc();
-                let sfc_blocks = res.unwrap();
-                let mut template_block = sfc_blocks.template;
+                let parsed =
+                    fervid_parser::parse_sfc(component).expect("Test component must parse");
+                let mut template_block = parsed.descriptor.template;
                 let Some(ref mut template_block) = template_block else {
                     panic!("Test component has no template block");
                 };

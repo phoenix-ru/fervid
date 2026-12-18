@@ -14,15 +14,14 @@
 //! "#;
 //!
 //! // Parse
-//! let mut parse_errors = vec![];
-//! let mut parser = fervid_parser::SfcParser::new(input, &mut parse_errors);
-//! let sfc = parser.parse_sfc().unwrap();
+//! let sfc = fervid_parser::parse_sfc(input).unwrap().descriptor;
 //!
 //! // Do the necessary transformations
 //! let mut transform_errors = Vec::new();
 //! let transform_options = fervid_transform::TransformSfcOptions {
 //!   is_prod: true,
 //!   is_ce: false,
+//!   inline_template: sfc.script_setup.is_some(),
 //!   props_destructure: fervid_transform::PropsDestructureConfig::default(),
 //!   scope_id: "filehash",
 //!   filename: "input.vue",
@@ -53,20 +52,23 @@
 //! ```
 
 pub mod errors;
-#[deprecated]
-pub mod parser_old;
 
 use errors::CompileError;
 use fervid_codegen::CodegenContext;
 pub use fervid_core::*;
-use fervid_parser::SfcParser;
+pub use fervid_parser::SfcParseOptions;
+use fervid_parser::{ParseError, ParseErrorKind};
+use fervid_parser::{ParsedSfc, SfcParseFailure, parse_sfc_with_options};
 use fervid_transform::TransformAssetUrlsConfig;
 pub use fervid_transform::{
     PropsDestructureConfig, SetupBinding, TransformSfcOptions, style::should_transform_style_block,
     transform_sfc,
 };
 use std::borrow::Cow;
-use swc_core::{common::FileName, ecma::ast::Expr};
+use swc_core::{
+    common::{DUMMY_SP, FileName, SourceMap, sync::Lrc},
+    ecma::ast::Expr,
+};
 
 // TODO Add severity to errors
 // TODO Better structs
@@ -75,11 +77,15 @@ use swc_core::{common::FileName, ecma::ast::Expr};
 pub struct CompileOptions<'o> {
     // ast?: RootNode;
     pub filename: Cow<'o, str>,
-    pub id: Cow<'o, str>,
+    /// Scope ID to use instead of hashing the source.
+    pub id: Option<Cow<'o, str>>,
+    /// Parser settings. The compiler's source map assigns the source base.
+    pub parser_options: Option<&'o SfcParseOptions>,
     // pub scoped: Option<bool>,
     // pub slotted: Option<bool>,
     pub is_prod: Option<bool>,
     pub is_custom_element: Option<bool>,
+    pub inline_template: Option<bool>,
     pub ssr: Option<bool>,
     pub props_destructure: Option<PropsDestructureConfig>,
     // pub ssrCssVars?: string[],
@@ -137,15 +143,44 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
     let is_prod = options.is_prod.unwrap_or_default();
     let is_custom_element = options.is_custom_element.unwrap_or_default();
 
-    // Parse
-    let mut sfc_parsing_errors = Vec::new();
-    let mut parser = SfcParser::new(source, &mut sfc_parsing_errors);
-    let sfc = parser.parse_sfc()?;
-    all_errors.extend(sfc_parsing_errors.into_iter().map(From::from));
+    let parsed = parse_with_source_map(
+        source,
+        FileName::Custom(options.filename.to_string()),
+        options.parser_options,
+    );
 
     // For scopes
     // TODO Research if it's better to compute that on the caller site or here
-    let file_hash = compute_scope_id(source);
+    let file_hash = options
+        .id
+        .map_or_else(|| compute_scope_id(source), Cow::into_owned);
+
+    let (swc_source_map, sfc) = match parsed {
+        Ok((source_map, parsed)) => (source_map, parsed.descriptor),
+        Err(failure) => {
+            if let Some(stopped_by) = failure.stopped_by {
+                return Err(CompileError::SfcParseStopped {
+                    diagnostics: failure.diagnostics,
+                    stopped_by,
+                });
+            }
+
+            return Ok(CompileResult {
+                code: String::new(),
+                file_hash,
+                errors: failure
+                    .diagnostics
+                    .into_iter()
+                    .map(CompileError::from)
+                    .collect(),
+                styles: Vec::new(),
+                other_assets: Vec::new(),
+                source_map: None,
+                setup_bindings: Vec::new(),
+            });
+        }
+    };
+    check_sfc_for_compile(&sfc)?;
 
     // Get the correct transforms
     // TODO
@@ -157,8 +192,11 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
     let transform_options = TransformSfcOptions {
         is_prod,
         is_ce: is_custom_element,
+        inline_template: options
+            .inline_template
+            .unwrap_or_else(|| is_prod && sfc.script_setup.is_some()),
         props_destructure: options.props_destructure.unwrap_or_default(),
-        scope_id: &file_hash,
+        scope_id: file_hash.strip_prefix("data-v-").unwrap_or(&file_hash),
         filename: &options.filename,
         transform_asset_urls: options.transform_asset_urls.unwrap_or_default(),
         directive_transforms,
@@ -183,10 +221,9 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
     );
 
     // Convert AST to string
-    let (code, source_map) = CodegenContext::stringify(
-        source,
+    let (code, source_map) = CodegenContext::stringify_with_source_map(
         &sfc_module,
-        FileName::Custom(options.filename.to_string()),
+        swc_source_map,
         options.source_map.unwrap_or(false),
         false,
     );
@@ -194,11 +231,14 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
     let styles = transform_result
         .style_blocks
         .into_iter()
-        .map(|style_block| CompileEmittedStyle {
-            code: style_block.content.to_string(),
-            is_compiled: should_transform_style_block(&style_block),
-            lang: style_block.lang.to_string(),
-            is_scoped: style_block.is_scoped,
+        .filter_map(|style_block| {
+            let content = style_block.content.as_inline()?;
+            Some(CompileEmittedStyle {
+                code: content.value.to_string(),
+                is_compiled: should_transform_style_block(&style_block),
+                lang: style_block.lang.to_string(),
+                is_scoped: style_block.is_scoped,
+            })
         })
         .collect();
 
@@ -209,8 +249,8 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
             CompileEmittedAsset {
                 lo: 0, // todo
                 hi: 0, // todo
-                tag_name: block.starting_tag.tag_name.to_string(),
-                content: block.content.to_string(),
+                tag_name: block.name.to_string(),
+                content: block.content.value.to_string(),
             }
         })
         .collect();
@@ -234,14 +274,19 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
 /// This implementation is mostly meant for the WASM and NAPI beta.
 /// Later on, it will be replaced with a stable API.
 pub fn compile_sync_naive(source: &str, is_prod: bool) -> Result<String, String> {
-    // let (_, mut sfc) = parse_sfc(&source).map_err(|err| {
-    //     return err.to_string();
-    // })?;
-
     // Parse
-    let mut errors = Vec::new();
-    let mut parser = SfcParser::new(source, &mut errors);
-    let sfc = parser.parse_sfc().map_err(|err| err.to_string())?;
+    let (source_map, parsed) =
+        parse_with_source_map(source, FileName::Anon, None).map_err(|failure| {
+            failure
+                .diagnostics
+                .iter()
+                .chain(failure.stopped_by.iter())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+    let sfc = parsed.descriptor;
+    check_sfc_for_compile(&sfc).map_err(|error| error.to_string())?;
 
     // For scopes
     let file_hash = compute_scope_id(source);
@@ -251,6 +296,7 @@ pub fn compile_sync_naive(source: &str, is_prod: bool) -> Result<String, String>
     let transform_options = TransformSfcOptions {
         is_prod,
         is_ce: false,
+        inline_template: is_prod,
         props_destructure: PropsDestructureConfig::default(),
         scope_id: &file_hash,
         filename: "anonymous.vue",
@@ -276,7 +322,84 @@ pub fn compile_sync_naive(source: &str, is_prod: bool) -> Result<String, String>
     );
 
     let (compiled_code, _map) =
-        CodegenContext::stringify(source, &sfc_module, FileName::Anon, false, false);
+        CodegenContext::stringify_with_source_map(&sfc_module, source_map, false, false);
 
     Ok(compiled_code)
+}
+
+/// Temporary check for if parsed SFC is fit for compilation.
+/// Currently if a src="./something" usage is detected, an error is produced instead.
+// TODO: Emit external asset instead, also for preprocessors
+fn check_sfc_for_compile(sfc: &SfcDescriptor) -> Result<(), CompileError> {
+    if let Some(error) = sfc
+        .template
+        .as_ref()
+        .and_then(|template| match &template.content {
+            SfcTemplateContent::Raw(content) => Some(CompileError::UnsupportedSfcBlock {
+                span: content.span,
+                message: "Template requires a preprocessor",
+            }),
+            SfcTemplateContent::External(src) => Some(CompileError::UnsupportedSfcBlock {
+                span: src.span,
+                message: "External template requires a loader",
+            }),
+            SfcTemplateContent::Inline(_) => None,
+        })
+    {
+        return Err(error);
+    }
+
+    for script in sfc.script_options.iter().chain(&sfc.script_setup) {
+        if let SfcScriptContent::External(src) = &script.content {
+            return Err(CompileError::UnsupportedSfcBlock {
+                span: src.span,
+                message: "External script requires a loader",
+            });
+        }
+    }
+
+    for style in &sfc.styles {
+        if let SfcStyleContent::External(src) = &style.content {
+            return Err(CompileError::UnsupportedSfcBlock {
+                span: src.span,
+                message: "External style requires a loader",
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_with_source_map(
+    source: &str,
+    filename: FileName,
+    options: Option<&SfcParseOptions>,
+) -> Result<(Lrc<SourceMap>, ParsedSfc), SfcParseFailure> {
+    // The first file starts at byte position 1, and its end must fit in a BytePos
+    if source.len() >= u32::MAX as usize {
+        return Err(SfcParseFailure {
+            partial: Box::default(),
+            diagnostics: Vec::new(),
+            stopped_by: Some(ParseError::new(ParseErrorKind::SourceTooLarge, DUMMY_SP)),
+        });
+    }
+
+    let source_map: Lrc<SourceMap> = Default::default();
+    let file = source_map.new_source_file(Lrc::new(filename), source.to_owned());
+    let mut options = match options {
+        Some(options) => Cow::Borrowed(options),
+        None => Cow::Owned(SfcParseOptions::default()),
+    };
+    if options.source_base != file.start_pos.0 {
+        options.to_mut().source_base = file.start_pos.0;
+    }
+
+    let (open, close) = &options.interpolation_delimiters;
+    if open.is_empty() || close.is_empty() {
+        options.to_mut().interpolation_delimiters =
+            SfcParseOptions::default().interpolation_delimiters;
+    }
+
+    let parsed = parse_sfc_with_options(source, &options)?;
+    Ok((source_map, parsed))
 }
