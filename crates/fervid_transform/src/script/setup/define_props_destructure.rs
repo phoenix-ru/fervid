@@ -4,14 +4,15 @@ use swc_core::{
     common::{BytePos, DUMMY_SP, Span, Spanned},
     ecma::{
         ast::{
-            ArrayPat, ArrowFunctionBody, AssignTarget, AssignTargetPat, BlockStmt, CallExpr,
-            Callee, CatchClause, ClassDecl, ComputedPropName, Decl, Expr, ExprOrSpread, FnDecl,
-            ForHead, ForInStmt, ForOfStmt, Function, Ident, IdentName, KeyValuePatProp,
-            KeyValueProp, Lit, MemberExpr, MemberProp, ModuleDecl, ModuleItem, ObjectLit,
-            ObjectPat, ObjectPatProp, Pat, Prop, PropName, PropOrSpread, SimpleAssignTarget, Stmt,
-            Str, VarDecl, VarDeclOrExpr,
+            ArrayPat, ArrowExpr, ArrowFunctionBody, AssignTarget, AssignTargetPat, BlockStmt,
+            CallExpr, Callee, CatchClause, Class, ClassDecl, ClassExpr, ComputedPropName,
+            Constructor, Decl, Expr, ExprOrSpread, FnDecl, FnExpr, ForHead, ForInStmt, ForOfStmt,
+            Function, Ident, IdentName, KeyValuePatProp, KeyValueProp, Lit, MemberExpr, MemberProp,
+            ModuleDecl, ModuleItem, ObjectLit, ObjectPat, ObjectPatProp, ParamOrTsParamProp, Pat,
+            Prop, PropName, PropOrSpread, SimpleAssignTarget, StaticBlock, Stmt, Str, SwitchStmt,
+            TsModuleDecl, TsParamPropParam, TsTypeElement, VarDecl, VarDeclKind, VarDeclOrExpr,
         },
-        visit::{VisitMut, VisitMutWith},
+        visit::{Visit, VisitMut, VisitMutWith, VisitWith},
     },
 };
 
@@ -170,6 +171,16 @@ pub fn transform_destructured_props(
 
     // Visit the root first - only collect
     walker.is_root = true;
+
+    // Collect vars first - these use impl Visit since vars are collected into root scope
+    for stmt in setup_stmts.iter() {
+        stmt.visit_with(&mut walker);
+    }
+    for item in module_items.iter() {
+        item.visit_with(&mut walker);
+    }
+
+    // Collect the root statements
     walker.collect_stmts(setup_stmts);
     walker.collect_module_items(module_items);
 
@@ -193,6 +204,7 @@ struct Walker<'a> {
     is_in_assign_target: bool,
     is_in_destructure_assign: bool,
     vue_import_aliases: &'a VueImportAliases,
+    tmp_buf: Vec<SetupBinding>,
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +238,7 @@ impl<'a> Walker<'a> {
             is_in_assign_target: false,
             is_in_destructure_assign: false,
             vue_import_aliases: ctx.bindings_helper.vue_import_aliases.as_ref(),
+            tmp_buf: Vec::new(),
         };
 
         // Fill the root scope
@@ -280,6 +293,7 @@ impl<'a> Walker<'a> {
                 ModuleItem::ModuleDecl(module_decl) => {
                     if let ModuleDecl::ExportDecl(export_decl) = module_decl
                         && let Decl::Var(ref var_decl) = export_decl.decl
+                        && var_decl.kind != VarDeclKind::Var
                     {
                         self.collect_variable_declaration(var_decl);
                     }
@@ -362,7 +376,7 @@ impl<'a> Walker<'a> {
     }
 
     fn get_current_scope(&mut self) -> &mut Scope {
-        if self.all_scopes.get(self.current_scope).is_some() {
+        if self.all_scopes.get_mut(self.current_scope).is_some() {
             return &mut self.all_scopes[self.current_scope];
         }
 
@@ -498,13 +512,37 @@ impl<'a> VisitMut for Walker<'a> {
         // for stmt in stmts
         //   visit_rhs()
 
+        let loop_decl = match &*stmt {
+            Stmt::For(node) => match &node.init {
+                Some(VarDeclOrExpr::VarDecl(decl)) => Some(decl),
+                _ => None,
+            },
+            Stmt::ForIn(ForInStmt { left, .. }) | Stmt::ForOf(ForOfStmt { left, .. }) => match left
+            {
+                ForHead::VarDecl(decl) => Some(decl),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        if let Some(decl) = loop_decl
+            && let (StmtVisitMode::Transform, VarDeclKind::Let | VarDeclKind::Const) =
+                (self.stmt_visit_mode, decl.kind)
+        {
+            self.push_scope();
+            self.collect_variable_declaration(decl);
+            stmt.visit_mut_children_with(self);
+            self.pop_scope();
+            return;
+        }
+
         // This walks the Stmt for the sake of collecting bindings.
         // It doesn't actually visit the RHS or transform anything.
         // https://github.com/vuejs/core/blob/32bc647faba56f50a37d18b08fcc0e11b49c791f/packages/compiler-sfc/src/script/definePropsDestructure.ts#L140-L168
         if let StmtVisitMode::Collect = self.stmt_visit_mode {
             match stmt {
                 Stmt::Decl(decl) => match decl {
-                    Decl::Var(var_decl) => {
+                    Decl::Var(var_decl) if var_decl.kind != VarDeclKind::Var => {
                         self.collect_variable_declaration(var_decl);
                     }
 
@@ -520,21 +558,10 @@ impl<'a> VisitMut for Walker<'a> {
                     _ => {}
                 },
 
-                // This is not covered by the official compiler
-                Stmt::For(for_stmt) => {
-                    if let Some(VarDeclOrExpr::VarDecl(ref var_decl)) = for_stmt.init {
-                        self.collect_variable_declaration(var_decl);
-                    }
-                }
-                // This is covered
-                Stmt::ForIn(ForInStmt { left, .. }) | Stmt::ForOf(ForOfStmt { left, .. }) => {
-                    if let ForHead::VarDecl(var_decl) = left {
-                        self.collect_variable_declaration(var_decl);
-                    }
-                }
-
                 Stmt::Labeled(labeled_stmt) => {
-                    if let Stmt::Decl(Decl::Var(var_decl)) = labeled_stmt.body.as_ref() {
+                    if let Stmt::Decl(Decl::Var(var_decl)) = labeled_stmt.body.as_ref()
+                        && var_decl.kind != VarDeclKind::Var
+                    {
                         self.collect_variable_declaration(var_decl);
                     }
                 }
@@ -549,6 +576,9 @@ impl<'a> VisitMut for Walker<'a> {
         stmt.visit_mut_children_with(self);
     }
 
+    // Ignore TS type elements because they are not used in runtime
+    fn visit_mut_ts_type_element(&mut self, _: &mut TsTypeElement) {}
+
     fn visit_mut_expr(&mut self, expr: &mut Expr) {
         let ident: &mut Ident = match expr {
             // TODO     if (
@@ -560,35 +590,13 @@ impl<'a> VisitMut for Walker<'a> {
 
             // Arrow functions need params collection
             Expr::Arrow(arrow_expr) => {
-                self.push_scope();
-
-                let mut tmp_arr = vec![];
-
-                for param in arrow_expr.params.iter() {
-                    extract_variables_from_pat(param, &mut tmp_arr, true);
-
-                    for id in tmp_arr.drain(..) {
-                        self.register_local_binding(Identifier(id.sym, id.span));
-                    }
-                }
-
-                match arrow_expr.body.as_mut() {
-                    ArrowFunctionBody::FunctionBody(function_body) => {
-                        self.collect_then_transform_stmts(&mut function_body.stmts);
-                    }
-                    ArrowFunctionBody::Expr(expr) => {
-                        expr.visit_mut_with(self);
-                    }
-                }
-
-                self.pop_scope();
-
+                arrow_expr.visit_mut_with(self);
                 return;
             }
 
             // Regular functions need params collection as well, but no ident transform
             Expr::Fn(fn_expr) => {
-                fn_expr.function.visit_mut_with(self);
+                fn_expr.visit_mut_with(self);
                 return;
             }
 
@@ -661,8 +669,6 @@ impl<'a> VisitMut for Walker<'a> {
                             value: Box::new(value_expr),
                         })
                         .into();
-                    } else if let Some(keyvalue) = prop.as_mut_key_value() {
-                        keyvalue.value.visit_mut_with(self);
                     } else {
                         prop.visit_mut_with(self);
                     }
@@ -686,18 +692,115 @@ impl<'a> VisitMut for Walker<'a> {
     fn visit_mut_function(&mut self, function: &mut Function) {
         self.push_scope();
 
-        let mut tmp_arr = vec![];
+        // Re-use allocations
+        let mut bindings = std::mem::take(&mut self.tmp_buf);
 
+        // Extract bindings from function params first
         for param in function.params.iter() {
-            extract_variables_from_pat(&param.pat, &mut tmp_arr, true);
+            extract_variables_from_pat(&param.pat, &mut bindings, true);
 
-            for id in tmp_arr.drain(..) {
+            for id in bindings.drain(..) {
                 self.register_local_binding(Identifier(id.sym, id.span));
             }
         }
 
+        // Restore buf to keep already allocated memory
+        self.tmp_buf = bindings;
+
+        // Visit function params next
+        for param in function.params.iter_mut() {
+            param.visit_mut_with(self);
+        }
+
+        // Visit body
         if let Some(ref mut block_stmt) = function.body {
+            // Collect `var` bindings
+            block_stmt.visit_with(self);
+
             self.collect_then_transform_stmts(&mut block_stmt.stmts);
+        }
+
+        self.pop_scope();
+    }
+
+    fn visit_mut_constructor(&mut self, node: &mut Constructor) {
+        node.key.visit_mut_with(self);
+
+        self.push_scope();
+
+        // Re-use memory
+        let mut bindings = std::mem::take(&mut self.tmp_buf);
+
+        // Collect bindings from params as Pats
+        for param in &node.params {
+            let pattern = match param {
+                ParamOrTsParamProp::Param(param) => &param.pat,
+                ParamOrTsParamProp::TsParamProp(prop) => match &prop.param {
+                    TsParamPropParam::Ident(id) => {
+                        self.register_local_binding(Identifier(id.sym.to_owned(), id.span));
+                        continue;
+                    }
+                    TsParamPropParam::Assign(assign) => assign.left.as_ref(),
+                },
+            };
+
+            extract_variables_from_pat(pattern, &mut bindings, true);
+            for id in bindings.drain(..) {
+                self.register_local_binding(Identifier(id.sym, id.span));
+            }
+        }
+
+        // Restore buffer to keep memory allocated
+        self.tmp_buf = bindings;
+
+        // Transform params (mostly for defaults)
+        for param in &mut node.params {
+            param.visit_mut_with(self);
+        }
+
+        // Visit body, collect `var` bindings first
+        if let Some(body) = &mut node.body {
+            body.visit_with(self);
+            self.collect_then_transform_stmts(&mut body.stmts);
+        }
+
+        self.pop_scope();
+    }
+
+    fn visit_mut_arrow_expr(&mut self, arrow_expr: &mut ArrowExpr) {
+        self.push_scope();
+
+        // Re-use allocations
+        let mut bindings = std::mem::take(&mut self.tmp_buf);
+
+        // Extract bindings from function params first
+        for param in arrow_expr.params.iter() {
+            extract_variables_from_pat(param, &mut bindings, true);
+
+            for id in bindings.drain(..) {
+                self.register_local_binding(Identifier(id.sym, id.span));
+            }
+        }
+
+        // Restore buf to keep already allocated memory
+        self.tmp_buf = bindings;
+
+        // Visit function params next
+        for param in arrow_expr.params.iter_mut() {
+            param.visit_mut_with(self);
+        }
+
+        // Visit body
+        match arrow_expr.body.as_mut() {
+            ArrowFunctionBody::FunctionBody(arrow_body) => {
+                // Collect `var` bindings
+                arrow_body.visit_with(self);
+
+                self.collect_then_transform_stmts(&mut arrow_body.stmts);
+            }
+            ArrowFunctionBody::Expr(expr) => {
+                expr.visit_mut_with(self);
+            }
         }
 
         self.pop_scope();
@@ -710,14 +813,71 @@ impl<'a> VisitMut for Walker<'a> {
         self.pop_scope();
     }
 
+    fn visit_mut_static_block(&mut self, node: &mut StaticBlock) {
+        self.push_scope();
+
+        // Collect `var` bindings
+        node.body.visit_with(self);
+
+        self.collect_then_transform_stmts(&mut node.body.stmts);
+        self.pop_scope();
+    }
+
+    fn visit_mut_class_expr(&mut self, class_expr: &mut ClassExpr) {
+        let Some(name) = &class_expr.ident else {
+            class_expr.class.visit_mut_with(self);
+            return;
+        };
+
+        self.push_scope();
+        self.register_local_binding(Identifier(name.sym.to_owned(), name.span));
+        class_expr.class.visit_mut_with(self);
+        self.pop_scope();
+    }
+
+    fn visit_mut_fn_expr(&mut self, fn_expr: &mut FnExpr) {
+        let Some(name) = &fn_expr.ident else {
+            fn_expr.function.visit_mut_with(self);
+            return;
+        };
+
+        self.push_scope();
+        self.register_local_binding(Identifier(name.sym.to_owned(), name.span));
+        fn_expr.function.visit_mut_with(self);
+        self.pop_scope();
+    }
+
     fn visit_mut_catch_clause(&mut self, catch_clause: &mut CatchClause) {
         self.push_scope();
 
-        if let Some(Pat::Ident(ref ident)) = catch_clause.param {
-            self.register_local_binding(Identifier(ident.sym.to_owned(), ident.span));
+        if let Some(param) = catch_clause.param.as_mut() {
+            let mut catch_bindings = Vec::new();
+            extract_variables_from_pat(param, &mut catch_bindings, false);
+
+            for id in catch_bindings {
+                self.register_local_binding(Identifier(id.sym, id.span));
+            }
+
+            param.visit_mut_with(self);
         }
 
         self.collect_then_transform_stmts(&mut catch_clause.body.stmts);
+        self.pop_scope();
+    }
+
+    fn visit_mut_switch_stmt(&mut self, node: &mut SwitchStmt) {
+        node.discriminant.visit_mut_with(self);
+
+        self.push_scope();
+
+        for case in &mut node.cases {
+            self.collect_stmts(&mut case.cons);
+        }
+        for case in &mut node.cases {
+            case.test.visit_mut_with(self);
+            self.transform_stmts(&mut case.cons);
+        }
+
         self.pop_scope();
     }
 
@@ -850,6 +1010,21 @@ impl<'a> VisitMut for Walker<'a> {
             }
         }
     }
+}
+
+// We collect `var` bindings in a separate
+// visitor pass because they have custom scope behavior (i.e. they are not bound by scope mostly)
+impl Visit for Walker<'_> {
+    fn visit_var_decl(&mut self, decl: &VarDecl) {
+        if decl.kind == VarDeclKind::Var {
+            self.collect_variable_declaration(decl);
+        }
+    }
+
+    fn visit_function(&mut self, _: &Function) {}
+    fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+    fn visit_class(&mut self, _: &Class) {}
+    fn visit_ts_module_decl(&mut self, _: &TsModuleDecl) {}
 }
 
 #[cfg(test)]

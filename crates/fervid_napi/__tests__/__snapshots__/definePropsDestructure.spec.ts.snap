@@ -124,10 +124,7 @@ export default _defineComponent({
             required: true
         }
     },
-    __name: "anonymous",
-    setup (__props, { expose: __expose }) {
-        __expose();
-    }
+    __name: "anonymous"
 });
 "
 `;
@@ -152,10 +149,7 @@ export default _defineComponent({
             default: ()=>{}
         }
     },
-    __name: "anonymous",
-    setup (__props, { expose: __expose }) {
-        __expose();
-    }
+    __name: "anonymous"
 });
 "
 `;
@@ -201,6 +195,54 @@ exports[`sfc reactive props destructure > defineProps/defineEmits in multi-varia
     __name: "anonymous",
     setup (__props, { emit: __emit }) {
         const props = __props, emit = __emit;
+    }
+};
+"
+`;
+
+exports[`sfc reactive props destructure > for-of loop variable shadowing 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        msg: {
+            type: String,
+            required: true
+        },
+        input: {
+            type: Array,
+            required: true
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        interface Props {
+            msg: string;
+            input: string[];
+        }
+        for (const msg of __props.input){
+            console.log('MESSAGE', msg);
+        }
+        console.log('NOT FAIL', {
+            msg: __props.msg
+        });
+    }
+});
+"
+`;
+
+exports[`sfc reactive props destructure > handle function parameters with same name as destructured props 1`] = `
+"export default {
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        function test(value) {
+            try {} catch  {}
+        }
+        console.log(__props.value);
+        return {
+            test
+        };
     }
 };
 "
@@ -292,6 +334,33 @@ export default {
 "
 `;
 
+exports[`sfc reactive props destructure > regular for loop variable shadowing 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        i: {
+            type: Number,
+            required: true
+        },
+        len: {
+            type: Number,
+            required: true
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        for(let i = 0; i < __props.len; i++){
+            console.log('INDEX', i);
+        }
+        console.log('AFTER', {
+            i: __props.i
+        });
+    }
+});
+"
+`;
+
 exports[`sfc reactive props destructure > rest spread 1`] = `
 "import { createPropsRestProxy as _createPropsRestProxy } from "vue";
 export default {
@@ -319,13 +388,161 @@ export default {
         'bar'
     ],
     __name: "anonymous",
-    setup (__props) {
+    render (_ctx, _cache, $props, $setup, $data, $options) {
+        return _toDisplayString($setup.rest.bar);
+    },
+    setup (__props, { expose: __expose }) {
+        __expose();
         const rest = _createPropsRestProxy(__props, [
             "foo"
         ]);
-        return (_ctx, _cache)=>_toDisplayString(rest.bar);
+        return {
+            rest
+        };
     }
 };
+"
+`;
+
+exports[`sfc reactive props destructure > var declaration shadowing before declaration in for loop 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        foo: {
+            type: String,
+            required: false,
+            default: "a"
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        let bar: string | undefined;
+        function init() {
+            bar = foo;
+            for(var foo = "b"; false;){}
+        }
+        init();
+        return {
+            get bar () {
+                return bar;
+            },
+            set bar (v){
+                bar = v;
+            },
+            init
+        };
+    }
+});
+"
+`;
+
+exports[`sfc reactive props destructure > var declaration shadowing before declaration in nested block 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        foo: {
+            type: String,
+            required: false,
+            default: "a"
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        let bar: string | undefined;
+        function init() {
+            bar = foo;
+            {
+                var foo = "b";
+            }
+        }
+        init();
+        return {
+            get bar () {
+                return bar;
+            },
+            set bar (v){
+                bar = v;
+            },
+            init
+        };
+    }
+});
+"
+`;
+
+exports[`sfc reactive props destructure > var declaration shadowing does not cross function scope 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        foo: {
+            type: String,
+            required: false,
+            default: "a"
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        let bar: string | undefined;
+        function init() {
+            function nested() {
+                {
+                    var foo = "b";
+                }
+                return foo;
+            }
+            bar = __props.foo;
+            nested();
+        }
+        init();
+        return {
+            get bar () {
+                return bar;
+            },
+            set bar (v){
+                bar = v;
+            },
+            init
+        };
+    }
+});
+"
+`;
+
+exports[`sfc reactive props destructure > var declaration shadowing in nested block 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        foo: {
+            type: String,
+            required: false,
+            default: "a"
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        let bar: string | undefined;
+        function init() {
+            {
+                var foo = "b";
+            }
+            bar = foo;
+        }
+        init();
+        return {
+            get bar () {
+                return bar;
+            },
+            set bar (v){
+                bar = v;
+            },
+            init
+        };
+    }
+});
 "
 `;
 
