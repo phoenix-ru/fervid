@@ -27,6 +27,38 @@ use crate::{
     utils::unwrap_ts_node_expr,
 };
 
+struct Walker<'a> {
+    all_scopes: Vec<Scope>,
+    current_scope: usize,
+    errors: &'a mut Vec<TransformError>,
+    excluded_ids: FxHashSet<Identifier>,
+    props_local_to_public_map: FxHashMap<FervidAtom, FervidAtom>,
+    stmt_visit_mode: StmtVisitMode,
+    is_root: bool,
+    is_in_assign_target: bool,
+    is_in_destructure_assign: bool,
+    vue_import_aliases: &'a VueImportAliases,
+    tmp_buf: Vec<SetupBinding>,
+}
+
+#[derive(Clone, Copy)]
+enum StmtVisitMode {
+    Collect,
+    Transform,
+}
+
+#[derive(Debug, Default)]
+struct Scope {
+    parent_scope: usize, // 0 means root scope
+    // true - prop binding
+    // false - local binding
+    variables: FxHashMap<FervidAtom, bool>,
+}
+
+/// Special struct for mirroring `excludedIds` which stores Babel `Identifier`s
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct Identifier(FervidAtom, Span);
+
 // TODO This is a difference with the official compiler:
 // - official compiler does separate collection (called `process`) and processing (called `extract`) loops;
 // - it works fine because AST is not really being manipulated and instead being referenced everywhere;
@@ -193,38 +225,6 @@ pub fn transform_destructured_props(
     dbg!(&walker.all_scopes);
 }
 
-struct Walker<'a> {
-    all_scopes: Vec<Scope>,
-    current_scope: usize,
-    errors: &'a mut Vec<TransformError>,
-    excluded_ids: FxHashSet<Identifier>,
-    props_local_to_public_map: FxHashMap<FervidAtom, FervidAtom>,
-    stmt_visit_mode: StmtVisitMode,
-    is_root: bool,
-    is_in_assign_target: bool,
-    is_in_destructure_assign: bool,
-    vue_import_aliases: &'a VueImportAliases,
-    tmp_buf: Vec<SetupBinding>,
-}
-
-#[derive(Clone, Copy)]
-enum StmtVisitMode {
-    Collect,
-    Transform,
-}
-
-#[derive(Debug, Default)]
-struct Scope {
-    parent_scope: usize, // 0 means root scope
-    // true - prop binding
-    // false - local binding
-    variables: FxHashMap<FervidAtom, bool>,
-}
-
-/// Special struct for mirroring `excludedIds` which stores Babel `Identifier`s
-#[derive(Hash, PartialEq, Eq, Clone)]
-struct Identifier(FervidAtom, Span);
-
 impl<'a> Walker<'a> {
     fn new(ctx: &'a mut TypeResolveContext, errors: &'a mut Vec<TransformError>) -> Self {
         let mut walker = Self {
@@ -254,15 +254,41 @@ impl<'a> Walker<'a> {
         walker
     }
 
-    fn collect_stmts(&mut self, stmts: &mut [Stmt]) {
-        let old_visit_mode = self.stmt_visit_mode;
-
-        self.stmt_visit_mode = StmtVisitMode::Collect;
-        for stmt in stmts.iter_mut() {
-            stmt.visit_mut_with(self);
+    fn collect_stmts(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            self.collect_stmt(stmt);
         }
+    }
 
-        self.stmt_visit_mode = old_visit_mode;
+    fn collect_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Decl(decl) => match decl {
+                Decl::Var(var_decl) if var_decl.kind != VarDeclKind::Var => {
+                    self.collect_variable_declaration(var_decl);
+                }
+
+                Decl::Class(ClassDecl { declare, ident, .. })
+                | Decl::Fn(FnDecl { declare, ident, .. }) => {
+                    if *declare {
+                        return;
+                    }
+
+                    self.register_local_binding(Identifier(ident.sym.to_owned(), ident.span));
+                }
+
+                _ => {}
+            },
+
+            Stmt::Labeled(labeled_stmt) => {
+                if let Stmt::Decl(Decl::Var(var_decl)) = labeled_stmt.body.as_ref()
+                    && var_decl.kind != VarDeclKind::Var
+                {
+                    self.collect_variable_declaration(var_decl);
+                }
+            }
+
+            _ => {}
+        }
     }
 
     fn transform_stmts(&mut self, stmts: &mut [Stmt]) {
@@ -540,35 +566,7 @@ impl<'a> VisitMut for Walker<'a> {
         // It doesn't actually visit the RHS or transform anything.
         // https://github.com/vuejs/core/blob/32bc647faba56f50a37d18b08fcc0e11b49c791f/packages/compiler-sfc/src/script/definePropsDestructure.ts#L140-L168
         if let StmtVisitMode::Collect = self.stmt_visit_mode {
-            match stmt {
-                Stmt::Decl(decl) => match decl {
-                    Decl::Var(var_decl) if var_decl.kind != VarDeclKind::Var => {
-                        self.collect_variable_declaration(var_decl);
-                    }
-
-                    Decl::Class(ClassDecl { declare, ident, .. })
-                    | Decl::Fn(FnDecl { declare, ident, .. }) => {
-                        if *declare {
-                            return;
-                        }
-
-                        self.register_local_binding(Identifier(ident.sym.to_owned(), ident.span));
-                    }
-
-                    _ => {}
-                },
-
-                Stmt::Labeled(labeled_stmt) => {
-                    if let Stmt::Decl(Decl::Var(var_decl)) = labeled_stmt.body.as_ref()
-                        && var_decl.kind != VarDeclKind::Var
-                    {
-                        self.collect_variable_declaration(var_decl);
-                    }
-                }
-
-                _ => {}
-            }
-
+            self.collect_stmt(stmt);
             return;
         }
 
@@ -870,8 +868,8 @@ impl<'a> VisitMut for Walker<'a> {
 
         self.push_scope();
 
-        for case in &mut node.cases {
-            self.collect_stmts(&mut case.cons);
+        for case in node.cases.iter() {
+            self.collect_stmts(&case.cons);
         }
         for case in &mut node.cases {
             case.test.visit_mut_with(self);

@@ -479,19 +479,23 @@ describe('sfc reactive props destructure', () => {
       expect(errors[0].message).toMatch('DefinePropsDestructureUnnecessaryWithDefaults')
     })
 
-    // TODO: Fix this next
-    test.skip('should error if destructure reference local vars', () => {
-      const { errors } = compile(
-        `<script setup>
+    test('should error if destructure reference local vars', () => {
+      const source = `<script setup>
           let x = 1
           const {
             foo = () => x
           } = defineProps(['foo'])
-          </script>`,
-      )
+          </script>`
+      const { errors } = compile(source)
+      const start = Buffer.byteLength(source.slice(0, source.indexOf('() => x') + '() => '.length))
 
-      // No native diagnostic kind exists yet for hoisted scope references
-      expect(errors, 'destructure defaults must reject setup-local references').not.toEqual([])
+      expect(errors).toEqual([
+        expect.objectContaining({
+          message: expect.stringContaining('HoistedMacroReferencesSetupLocal'),
+          lo: start + 1,
+          hi: start + 2,
+        }),
+      ])
     })
 
     test('should error if assignment to destructured prop binding', () => {

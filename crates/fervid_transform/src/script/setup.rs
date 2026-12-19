@@ -31,11 +31,13 @@ mod define_options;
 mod define_props;
 pub(super) mod define_props_destructure;
 mod define_slots;
+pub(super) mod hoisted_references;
 pub(super) mod macros;
 mod utils;
 
 use self::{
     await_detection::detect_await_module_item,
+    hoisted_references::SetupLocalNames,
     macros::{postprocess_macros, transform_script_setup_macro_expr},
 };
 
@@ -54,6 +56,7 @@ pub struct TransformScriptSetupResult {
 pub fn transform_and_record_script_setup(
     ctx: &mut TransformSfcContext,
     script_setup: Module,
+    setup_locals: &SetupLocalNames,
     errors: &mut Vec<TransformError>,
 ) -> TransformScriptSetupResult {
     let span = script_setup.span;
@@ -102,6 +105,7 @@ pub fn transform_and_record_script_setup(
                     &expr_stmt.expr,
                     &mut sfc_object_helper,
                     None,
+                    setup_locals,
                     errors,
                 );
 
@@ -129,7 +133,8 @@ pub fn transform_and_record_script_setup(
             }
 
             Stmt::Decl(decl) => {
-                transform_decl_stmt(ctx, decl, &mut sfc_object_helper, errors).map(Stmt::Decl)
+                transform_decl_stmt(ctx, decl, &mut sfc_object_helper, setup_locals, errors)
+                    .map(Stmt::Decl)
             }
 
             // By default, just return the same statement
@@ -211,6 +216,7 @@ fn transform_decl_stmt(
     ctx: &mut TypeResolveContext,
     decl: Decl,
     sfc_object_helper: &mut SfcExportedObjectHelper,
+    setup_locals: &SetupLocalNames,
     errors: &mut Vec<TransformError>,
 ) -> Option<Decl> {
     /// Pushes the binding type and returns the same passed `Decl`
@@ -256,6 +262,7 @@ fn transform_decl_stmt(
                         init_expr,
                         sfc_object_helper,
                         Some(var_decl_helper),
+                        setup_locals,
                         errors,
                     );
 
@@ -457,7 +464,7 @@ mod tests {
     use fervid_core::{BindingTypes, fervid_atom};
     use swc_core::common::{BytePos, DUMMY_SP, Span};
 
-    use super::{Module, transform_and_record_script_setup};
+    use super::{Module, SetupLocalNames, transform_and_record_script_setup};
 
     fn analyze_bindings(mut script_setup: Module) -> Vec<SetupBinding> {
         let mut ctx = TransformSfcContext::anonymous();
@@ -468,7 +475,12 @@ mod tests {
             true,
             &mut errors,
         );
-        transform_and_record_script_setup(&mut ctx, script_setup, &mut errors);
+        transform_and_record_script_setup(
+            &mut ctx,
+            script_setup,
+            &SetupLocalNames::default(),
+            &mut errors,
+        );
 
         ctx.bindings_helper.setup_bindings
     }
@@ -960,7 +972,12 @@ mod tests {
 
                 let mut ctx = TransformSfcContext::anonymous();
                 let mut errors = Vec::new();
-                transform_and_record_script_setup(&mut ctx, parsed, &mut errors);
+                transform_and_record_script_setup(
+                    &mut ctx,
+                    parsed,
+                    &SetupLocalNames::default(),
+                    &mut errors,
+                );
 
                 if $should_error {
                     let error = errors.first().expect("Should have error");

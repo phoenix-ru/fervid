@@ -8,8 +8,9 @@ use swc_core::{
     common::{DUMMY_SP, Span, Spanned},
     ecma::ast::{
         ArrayLit, ArrowExpr, ArrowFunctionBody, BindingIdent, Bool, CallExpr, Callee, Expr,
-        ExprOrSpread, GetterProp, IdentName, KeyValueProp, Lit, MethodProp, ObjectLit, ParenExpr,
-        Pat, Prop, PropName, PropOrSpread, SetterProp, Str, TsType, VarDeclarator,
+        ExprOrSpread, GetterProp, IdentName, KeyValueProp, Lit, MethodProp, ObjectLit,
+        ObjectPatProp, ParenExpr, Pat, Prop, PropName, PropOrSpread, SetterProp, Str, TsType,
+        VarDeclarator,
     },
 };
 
@@ -22,12 +23,15 @@ use crate::{
             infer_runtime_type_resolved_prop, resolve_type_elements,
         },
         setup::utils::to_runtime_type_string,
-        utils::{collect_obj_fields, collect_string_arr},
+        utils::{collect_obj_fields, collect_string_arr, resolve_object_key},
     },
     utils::unwrap_ts_node_expr,
 };
 
-use super::macros::{TransformMacroResult, VarDeclHelper};
+use super::{
+    hoisted_references::SetupLocalNames,
+    macros::{TransformMacroResult, VarDeclHelper},
+};
 
 #[derive(Default)]
 struct DefineProps {
@@ -45,11 +49,19 @@ pub fn process_define_props(
     call_expr: &CallExpr,
     var_decl: Option<VarDeclHelper>,
     sfc_object_helper: &mut SfcExportedObjectHelper,
+    setup_locals: &SetupLocalNames,
     errors: &mut Vec<TransformError>,
 ) -> TransformMacroResult {
     let mut define_props = DefineProps::default();
     extract_from_define_props(call_expr, &mut define_props);
-    process_define_props_impl(ctx, define_props, var_decl, sfc_object_helper, errors)
+    process_define_props_impl(
+        ctx,
+        define_props,
+        var_decl,
+        sfc_object_helper,
+        Some(setup_locals),
+        errors,
+    )
 }
 
 pub fn process_with_defaults(
@@ -107,7 +119,7 @@ pub fn process_with_defaults(
     define_props.defaults = with_defaults_call.args.get(1).map(|v| v.expr.to_owned());
 
     // Process
-    process_define_props_impl(ctx, define_props, var_decl, sfc_object_helper, errors)
+    process_define_props_impl(ctx, define_props, var_decl, sfc_object_helper, None, errors)
 
     // TODO Implement a more generic `process_define_props_impl` function
     // which will return values to be assembled by `process_define_props` and `process_with_defaults`.
@@ -135,6 +147,7 @@ fn process_define_props_impl(
     define_props: DefineProps,
     var_decl: Option<VarDeclHelper>,
     sfc_object_helper: &mut SfcExportedObjectHelper,
+    setup_locals: Option<&SetupLocalNames>,
     errors: &mut Vec<TransformError>,
 ) -> TransformMacroResult {
     // Check duplicate
@@ -159,6 +172,34 @@ fn process_define_props_impl(
             span: define_props.span,
             kind: ScriptErrorKind::WithDefaultsNeedsTypeOnlyDefineProps,
         }));
+    }
+
+    // Check defineProps destructured defaults using setup locals
+    if matches!(ctx.props_destructure, PropsDestructureConfig::True)
+        && !ctx.bindings_helper.props_destructured_bindings.is_empty()
+        && let Some(setup_locals) = setup_locals
+        && let Some(VarDeclHelper {
+            lhs: Pat::Object(pattern),
+            ..
+        }) = &var_decl
+    {
+        for prop in &pattern.props {
+            let default = match prop {
+                ObjectPatProp::Assign(prop) => prop.value.as_deref(),
+                ObjectPatProp::KeyValue(prop) => match prop.value.as_ref() {
+                    Pat::Assign(assign)
+                        if assign.left.is_ident() && resolve_object_key(&prop.key).is_some() =>
+                    {
+                        Some(assign.right.as_ref())
+                    }
+                    _ => None,
+                },
+                ObjectPatProp::Rest(_) => None,
+            };
+            if let Some(default) = default {
+                setup_locals.check_hoisted_expr(default, "defineProps", errors);
+            }
+        }
     }
 
     // Extract some variables while `define_props` is still owned

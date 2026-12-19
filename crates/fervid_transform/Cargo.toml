@@ -18,7 +18,8 @@ phf = { workspace = true }
 smallvec = { workspace = true }
 strum = { workspace = true }
 strum_macros = { workspace = true }
-swc_core = { workspace = true, features = ["common", "ecma_ast", "ecma_visit"] }
+swc_core = { workspace = true, features = ["common", "ecma_ast", "ecma_utils", "ecma_visit"] }
+swc_ecma_transforms_base = "52"
 itertools = "0.15"
 itoa = "1.0"
 url = "2"

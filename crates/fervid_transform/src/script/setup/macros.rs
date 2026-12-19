@@ -25,10 +25,11 @@ use crate::{
     utils::unwrap_ts_node_expr,
 };
 
-use super::define_model::postprocess_models;
+use super::{define_model::postprocess_models, hoisted_references::SetupLocalNames};
 
 pub struct CollectMacrosResult {
     pub has_type_only_macros: bool,
+    pub setup_locals: SetupLocalNames,
 }
 
 pub fn collect_macros(
@@ -38,6 +39,7 @@ pub fn collect_macros(
 ) -> CollectMacrosResult {
     let mut result = CollectMacrosResult {
         has_type_only_macros: false,
+        setup_locals: SetupLocalNames::default(),
     };
 
     // Check `defineProps` inside `withDefaults`
@@ -75,6 +77,8 @@ pub fn collect_macros(
         let ModuleItem::Stmt(module_stmt) = module_item else {
             continue;
         };
+
+        result.setup_locals.collect_stmt(module_stmt);
 
         match module_stmt {
             // E.g. `let foo = defineProps()`
@@ -178,7 +182,7 @@ pub struct VarDeclHelper<'a> {
     pub bindings: &'a mut Vec<SetupBinding>,
 }
 
-/// Tries to transform a Vue compiler macro.\
+/// Tries to transform a Vue compiler macro.
 /// When `is_var_decl` is `true`, this function is guaranteed to return an `Expr`.
 /// In case the macro transform does not return anything, an `Expr` containing `undefined` is returned instead.
 ///
@@ -188,6 +192,7 @@ pub fn transform_script_setup_macro_expr(
     expr: &Expr,
     sfc_object_helper: &mut SfcExportedObjectHelper,
     var_decl: Option<VarDeclHelper>,
+    setup_locals: &SetupLocalNames,
     errors: &mut Vec<TransformError>,
 ) -> TransformMacroResult {
     // `defineExpose` and `defineModel` actually generate something
@@ -237,7 +242,14 @@ pub fn transform_script_setup_macro_expr(
     let sym = &callee_ident.sym;
     let span = call_expr.span;
     if fervid_atom!("defineProps").eq(sym) {
-        process_define_props(ctx, call_expr, var_decl, sfc_object_helper, errors)
+        process_define_props(
+            ctx,
+            call_expr,
+            var_decl,
+            sfc_object_helper,
+            setup_locals,
+            errors,
+        )
     } else if fervid_atom!("withDefaults").eq(sym) {
         process_with_defaults(ctx, call_expr, var_decl, sfc_object_helper, errors)
     } else if fervid_atom!("defineEmits").eq(sym) {

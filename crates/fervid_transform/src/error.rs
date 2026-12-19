@@ -73,6 +73,8 @@ pub enum ScriptErrorKind {
     /// Different imports using the same local symbol,
     /// e.g `import foo from './foo'` and `import { foo } from './bar'`.
     DuplicateImport,
+    /// `{macro_name}()` in <script setup> cannot reference locally declared variables because it will be hoisted outside of the setup() function. If your component options require initialization in the module scope, use a separate normal <script> to export the options instead.
+    HoistedMacroReferencesSetupLocal { macro_name: &'static str },
     /// Could not resolve array element type
     ResolveTypeElementType,
     /// "Failed to resolve extends base type"

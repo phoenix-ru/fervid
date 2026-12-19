@@ -2,7 +2,7 @@
 
 use fervid_core::{SfcScriptBlock, SfcScriptContent};
 use resolve_type::record_types;
-use setup::macros::collect_macros;
+use setup::{hoisted_references::SetupLocalNames, macros::collect_macros};
 use swc_core::{
     common::DUMMY_SP,
     ecma::ast::{Function, Module, ObjectLit},
@@ -50,7 +50,7 @@ pub fn transform_and_record_scripts(
     // Official compiler does lazy type recording using the source AST,
     // but we are modifying the source AST and thus cannot use it at a later stage.
     // Therefore, types are eagerly recorded.
-    pretransform(ctx, script_setup.as_mut(), script_options.as_mut(), errors);
+    let setup_locals = pretransform(ctx, script_setup.as_mut(), script_options.as_mut(), errors);
 
     //
     // STEP 2: Transform Options API `<script>`.
@@ -104,7 +104,8 @@ pub fn transform_and_record_scripts(
         ..
     }) = script_setup
     {
-        let setup_transform_result = transform_and_record_script_setup(ctx, *script_setup, errors);
+        let setup_transform_result =
+            transform_and_record_script_setup(ctx, *script_setup, &setup_locals, errors);
 
         // TODO Push imports at module top or bottom? Or smart merge?
         // TODO Merge Vue imports produced by module transformation
@@ -142,7 +143,7 @@ fn pretransform(
     script_setup: Option<&mut SfcScriptBlock>,
     script_options: Option<&mut SfcScriptBlock>,
     errors: &mut Vec<TransformError>,
-) {
+) -> SetupLocalNames {
     let mut script_setup =
         script_setup.and_then(|block| block.content.as_inline_mut().map(Box::as_mut));
     let mut script_options =
@@ -154,6 +155,7 @@ fn pretransform(
     }
 
     let mut has_type_only_macros = false;
+    let mut setup_locals = SetupLocalNames::default();
 
     if let Some(ref mut script_setup) = script_setup {
         // 1.2. Imports in `<script setup>`
@@ -166,6 +168,7 @@ fn pretransform(
         // For `defineProps`, if variable declarator is not an identifier then record bound variables
         let collect_macros_result = collect_macros(ctx, script_setup, errors);
         has_type_only_macros = collect_macros_result.has_type_only_macros;
+        setup_locals = collect_macros_result.setup_locals;
 
         // TODO
         // 3. Walk `<script setup>` and replace ident usages for define props destructure (deep)
@@ -179,6 +182,8 @@ fn pretransform(
 
         record_types(ctx, script_setup, script_options, &mut scope, false);
     }
+
+    setup_locals
 }
 
 #[cfg(test)]
