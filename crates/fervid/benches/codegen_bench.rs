@@ -39,6 +39,8 @@ fn codegen_benchmark(c: &mut Criterion) {
                     in_ssr: false,
                     has_scoped_styles: false,
                     slotted: false,
+                    runtime_alias_depth: 0,
+                    script_comments: Default::default(),
                 };
 
                 fervid_transform::template::transform_and_record_template(template_block, &mut ctx);
