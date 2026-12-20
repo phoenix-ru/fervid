@@ -94,6 +94,57 @@ export default _defineComponent({
 "
 `;
 
+exports[`defineProps > infers mapped values for each property key (isProd: false) 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        enabled: {
+            type: Boolean,
+            required: false
+        },
+        label: {
+            type: String,
+            required: false
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        type Values = {
+            enabled: boolean;
+            label: string;
+        };
+        type Props = {
+            [K in 'enabled' | 'label']?: Values[K];
+        };
+    }
+});
+"
+`;
+
+exports[`defineProps > infers mapped values for each property key (isProd: true) 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        enabled: {
+            type: Boolean
+        },
+        label: {}
+    },
+    __name: "anonymous",
+    setup (__props) {
+        type Values = {
+            enabled: boolean;
+            label: string;
+        };
+        type Props = {
+            [K in 'enabled' | 'label']?: Values[K];
+        };
+    }
+});
+"
+`;
+
 exports[`defineProps > should escape names w/ special symbols 1`] = `
 "import { defineComponent as _defineComponent } from "vue";
 export default _defineComponent({
@@ -328,6 +379,38 @@ export default _defineComponent({
 "
 `;
 
+exports[`defineProps > w/ extends intersection type 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        z: {
+            type: Number,
+            required: true
+        },
+        y: {
+            type: String,
+            required: true
+        },
+        x: {
+            type: Number,
+            required: false
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        type Foo = {
+            x?: number;
+        };
+        interface Props extends Foo {
+            z: number;
+            y: string;
+        }
+    }
+});
+"
+`;
+
 exports[`defineProps > w/ external definition 1`] = `
 "import { propsModel } from './props';
 export default {
@@ -367,6 +450,33 @@ export default _defineComponent({
 "
 `;
 
+exports[`defineProps > w/ intersection type 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        x: {
+            type: Number,
+            required: false
+        },
+        y: {
+            type: String,
+            required: true
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        type Foo = {
+            x?: number;
+        };
+        type Bar = {
+            y: string;
+        };
+    }
+});
+"
+`;
+
 exports[`defineProps > w/ leading code 1`] = `
 "import { x } from './x';
 export default {
@@ -383,6 +493,29 @@ export default {
         };
     }
 };
+"
+`;
+
+exports[`defineProps > w/ leading intersection type ignore 1`] = `
+"import { defineComponent as _defineComponent } from "vue";
+export default _defineComponent({
+    props: {
+        bar: {
+            type: Boolean,
+            required: true
+        }
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        type Foo = {
+            foo: number;
+        };
+        type Bar = {
+            bar: boolean;
+        };
+    }
+});
 "
 `;
 
