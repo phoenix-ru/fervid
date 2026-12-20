@@ -6,7 +6,7 @@ use crate::{
 };
 use fervid_core::{SfcDescriptor, compute_scope_id};
 use fervid_parser::{ParseError, parse_sfc};
-use fervid_transform::{TransformSfcOptions, transform_sfc};
+use fervid_transform::{ScriptComments, TransformSfcOptions, transform_sfc_with_script_comments};
 use ropey::Rope;
 use swc_core::common::{Span, Spanned};
 use tokio::task;
@@ -28,7 +28,7 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
         .await;
 
     // 3.1. If parse failed, do NOT overwrite previous ast/analysis
-    let Some(sfc) = sfc_opt else {
+    let Some((sfc, script_comments)) = sfc_opt else {
         return;
     };
 
@@ -57,7 +57,12 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
                 node_transforms: Default::default(),
             };
             (
-                transform_sfc(sfc, transform_options, &mut transform_errors),
+                transform_sfc_with_script_comments(
+                    sfc,
+                    transform_options,
+                    script_comments,
+                    &mut transform_errors,
+                ),
                 transform_errors,
             )
         })
@@ -103,9 +108,20 @@ pub async fn on_change<'a>(backend: &Backend, params: TextDocumentItem<'a>) {
     });
 }
 
-fn parse(input: &str, rope: &Rope) -> (Option<SfcDescriptor>, Vec<Diagnostic>) {
+fn parse(input: &str, rope: &Rope) -> (Option<(SfcDescriptor, ScriptComments)>, Vec<Diagnostic>) {
     let (descriptor, errors, warnings) = match parse_sfc(input) {
-        Ok(parsed) => (Some(parsed.descriptor), Vec::new(), parsed.warnings),
+        Ok(parsed) => (
+            Some((
+                parsed.descriptor,
+                parsed
+                    .script_comments
+                    .into_iter()
+                    .map(|block| block.comments)
+                    .collect(),
+            )),
+            Vec::new(),
+            parsed.warnings,
+        ),
         Err(mut failure) => {
             failure.diagnostics.extend(failure.stopped_by);
             (None, failure.diagnostics, failure.partial.warnings)

@@ -10,7 +10,6 @@ use fervid_core::{FervidAtom, IntoIdent, fervid_atom, wtf8_atom_to_atom};
 use flagset::FlagSet;
 use fxhash::{FxBuildHasher, FxHashMap as HashMap};
 use indexmap::IndexMap;
-use itertools::Itertools;
 use phf::{Set, phf_set};
 use strum_macros::{AsRefStr, EnumString, IntoStaticStr};
 use swc_core::{
@@ -21,11 +20,11 @@ use swc_core::{
         FnDecl, FnExpr, Function, Ident, Lit, Module, ModuleDecl, ModuleExportName, ModuleItem,
         Pat, Stmt, Str, Tpl, TsCallSignatureDecl, TsEntityName, TsEnumDecl, TsExprWithTypeArgs,
         TsFnOrConstructorType, TsFnParam, TsFnType, TsIndexedAccessType, TsInterfaceDecl,
-        TsIntersectionType, TsKeywordType, TsKeywordTypeKind, TsLit, TsLitType, TsMappedType,
-        TsMethodSignature, TsModuleDecl, TsModuleName, TsNamespaceBody, TsNamespaceDecl,
-        TsPropertySignature, TsQualifiedName, TsTplLitType, TsType, TsTypeAnn, TsTypeElement,
-        TsTypeLit, TsTypeOperatorOp, TsTypeQueryExpr, TsTypeRef, TsUnionOrIntersectionType,
-        TsUnionType,
+        TsKeywordType, TsKeywordTypeKind, TsLit, TsLitType, TsMappedType, TsMethodSignature,
+        TsModuleDecl, TsModuleName, TsNamespaceBody, TsNamespaceDecl, TsPropertySignature,
+        TsQualifiedName, TsTplLitType, TsType, TsTypeAnn, TsTypeElement, TsTypeLit,
+        TsTypeOperatorOp, TsTypeParamDecl, TsTypeParamInstantiation, TsTypeQueryExpr, TsTypeRef,
+        TsUnionOrIntersectionType,
     },
 };
 
@@ -41,6 +40,7 @@ static SUPPORTED_BUILTINS_SET: Set<&'static str> = phf_set! {
     "Pick",
     "Omit",
 };
+const MAX_RUNTIME_ALIAS_DEPTH: u8 = 64;
 
 pub type ResolutionResult<T> = Result<T, ScriptError>;
 pub type FxIndexMap<K, V> = IndexMap<K, V, FxBuildHasher>;
@@ -57,19 +57,118 @@ pub struct ResolvedProp {
     pub value: ResolvedPropValue,
 }
 
+/// Where a prop comes from
 #[derive(Debug)]
 pub enum ResolvedPropValue {
+    /// A property like `value?: T`
     TsPropertySignature(TsPropertySignature),
+    /// A method like `format(): string`
     TsMethodSignature(TsMethodSignature),
+    /// The same property from two types joined by `|` or `&`
+    Merged(MergedProp),
+}
+
+/// The `value` prop in `Box<string> | Box<boolean>` for `type Box<T> = { value?: T }`
+#[derive(Debug)]
+pub struct MergedProp {
+    /// The prop name, such as `value`
+    key: Box<Expr>,
+    /// Whether the prop is optional (`?`)
+    optional: bool,
+    /// The prop's type, keeping the scope of each part
+    ty: Rc<ResolvedType>,
+}
+
+/// A type that remembers where its names are defined.
+///
+/// In `(Box<string> | Box<boolean>)['value']`, one `T` means `string`
+/// and the other means `boolean`.
+#[derive(Debug)]
+enum ResolvedType {
+    /// A type node with its scope
+    Scoped(ScopeTypeNode),
+    /// Two types, each with its own scope
+    Merge {
+        /// `|` or `&`
+        kind: MergeElementsAs,
+        /// The type built so far
+        left: Rc<ResolvedType>,
+        /// The next type to add
+        right: Rc<ResolvedType>,
+    },
 }
 
 pub type TypeResolveContext = TransformSfcContext;
 
-pub type TypeParameters<'m> = Option<&'m HashMap<FervidAtom, TsType>>;
-
+#[derive(Clone, Copy, Debug)]
 enum MergeElementsAs {
     Union,
     Intersection,
+}
+
+impl ResolvedProp {
+    pub fn is_optional(&self) -> bool {
+        match &self.value {
+            ResolvedPropValue::TsPropertySignature(prop) => prop.optional,
+            ResolvedPropValue::TsMethodSignature(prop) => prop.optional,
+            ResolvedPropValue::Merged(prop) => prop.optional,
+        }
+    }
+
+    fn key(&self) -> &Expr {
+        match &self.value {
+            ResolvedPropValue::TsPropertySignature(prop) => &prop.key,
+            ResolvedPropValue::TsMethodSignature(prop) => &prop.key,
+            ResolvedPropValue::Merged(prop) => &prop.key,
+        }
+    }
+
+    fn resolved_type(&self) -> Option<Rc<ResolvedType>> {
+        let type_ann = match &self.value {
+            ResolvedPropValue::TsPropertySignature(prop) => prop.type_ann.as_ref(),
+            ResolvedPropValue::TsMethodSignature(prop) => prop.type_ann.as_ref(),
+            ResolvedPropValue::Merged(prop) => return Some(prop.ty.clone()),
+        }?;
+        Some(Rc::new(ResolvedType::Scoped(type_node_in_scope(
+            &type_ann.type_ann,
+            self.owner_scope,
+        ))))
+    }
+}
+
+impl ResolvedType {
+    fn resolve_elements(&self, ctx: &mut TypeResolveContext) -> ResolutionResult<ResolvedElements> {
+        match self {
+            Self::Scoped(ty) => {
+                let scope = ctx.get_scope_or_root(ty.owner_scope);
+                let scope = scope.borrow();
+                match &ty.value {
+                    TypeOrDecl::Type(ty) => resolve_type_elements_impl_type(ctx, ty, &scope),
+                    TypeOrDecl::Decl(decl) => {
+                        resolve_type_elements_impl_decl(ctx, &decl.borrow(), &scope)
+                    }
+                }
+            }
+            Self::Merge { kind, left, right } => Ok(merge_elements(
+                vec![left.resolve_elements(ctx)?, right.resolve_elements(ctx)?],
+                *kind,
+            )),
+        }
+    }
+
+    fn infer_runtime_type(&self, ctx: &mut TypeResolveContext, is_key_of: bool) -> TypesSet {
+        match self {
+            Self::Scoped(ty) => infer_runtime_type(ctx, ty, ty.owner_scope, is_key_of),
+            Self::Merge { kind, left, right } => {
+                let mut types = left.infer_runtime_type(ctx, is_key_of)
+                    | right.infer_runtime_type(ctx, is_key_of);
+                if matches!(kind, MergeElementsAs::Intersection) {
+                    types -= Types::Unknown;
+                }
+                types
+            }
+        }
+    }
 }
 
 /// Resolve arbitrary type node to a list of type elements that can be then
@@ -80,29 +179,23 @@ pub fn resolve_type_elements(
 ) -> ResolutionResult<ResolvedElements> {
     // No cache present
     let scope = ctx.root_scope();
-    return resolve_type_elements_impl_type(ctx, ts_type, &scope.borrow(), None);
+    return resolve_type_elements_impl_type(ctx, ts_type, &scope.borrow());
 }
 
 fn resolve_type_elements_impl_type(
     ctx: &mut TypeResolveContext,
     ts_type: &TsType,
     scope: &TypeScope,
-    type_parameters: TypeParameters,
 ) -> ResolutionResult<ResolvedElements> {
-    // TODO Implementing a check for `@vue-ignore` requires access to comments
-    // if (
-    //   node.leadingComments &&
-    //   node.leadingComments.some(c => c.value.includes('@vue-ignore'))
-    // ) {
-    //   return { props: {} }
-    // }
+    let ignore_leading = ctx.script_comments.has_vue_ignore(ts_type.span());
+    if ignore_leading && !matches!(ts_type, TsType::TsUnionOrIntersectionType(_)) {
+        return Ok(ResolvedElements::default());
+    }
 
     match ts_type {
-        TsType::TsTypeLit(type_lit) => {
-            type_elements_to_map(ctx, &type_lit.members, scope, type_parameters)
-        }
+        TsType::TsTypeLit(type_lit) => type_elements_to_map(ctx, &type_lit.members, scope),
         TsType::TsParenthesizedType(paren) => {
-            resolve_type_elements_impl_type(ctx, &paren.type_ann, scope, type_parameters)
+            resolve_type_elements_impl_type(ctx, &paren.type_ann, scope)
         }
         TsType::TsFnOrConstructorType(fn_or_constructor) => match fn_or_constructor {
             TsFnOrConstructorType::TsFnType(fn_type) => Ok(ResolvedElements {
@@ -118,8 +211,8 @@ fn resolve_type_elements_impl_type(
         TsType::TsUnionOrIntersectionType(TsUnionOrIntersectionType::TsUnionType(union_type)) => {
             let mut resolved_elements =
                 Vec::<ResolvedElements>::with_capacity(union_type.types.len());
-            for t in union_type.types.iter() {
-                let v = resolve_type_elements_impl_type(ctx, t, scope, type_parameters)?;
+            for t in union_type.types.iter().skip(usize::from(ignore_leading)) {
+                let v = resolve_type_elements_impl_type(ctx, t, scope)?;
                 resolved_elements.push(v);
             }
             Ok(merge_elements(resolved_elements, MergeElementsAs::Union))
@@ -132,8 +225,12 @@ fn resolve_type_elements_impl_type(
             let mut resolved_elements =
                 Vec::<ResolvedElements>::with_capacity(intersection_type.types.len());
 
-            for t in intersection_type.types.iter() {
-                let v = resolve_type_elements_impl_type(ctx, t, scope, type_parameters)?;
+            for t in intersection_type
+                .types
+                .iter()
+                .skip(usize::from(ignore_leading))
+            {
+                let v = resolve_type_elements_impl_type(ctx, t, scope)?;
                 resolved_elements.push(v);
             }
 
@@ -143,17 +240,13 @@ fn resolve_type_elements_impl_type(
             ))
         }
 
-        TsType::TsMappedType(mapped_type) => {
-            resolve_mapped_type(ctx, mapped_type, scope, type_parameters)
-        }
+        TsType::TsMappedType(mapped_type) => resolve_mapped_type(ctx, mapped_type, scope),
 
         TsType::TsIndexedAccessType(indexed_access_type) => {
             let types = resolve_index_type(ctx, indexed_access_type, scope)?;
             let mut resolved_elements = Vec::with_capacity(types.len());
-            for t in types.iter() {
-                // TODO No _ownerScope is supported
-                let resolved = resolve_type_elements_impl_type(ctx, t, scope, None)?;
-                resolved_elements.push(resolved);
+            for ty in types {
+                resolved_elements.push(ty.resolve_elements(ctx)?);
             }
 
             Ok(merge_elements(resolved_elements, MergeElementsAs::Union))
@@ -163,7 +256,6 @@ fn resolve_type_elements_impl_type(
             ctx,
             TypeRefOrExprWithTypeArgs::TsTypeRef(type_ref, ts_type),
             scope,
-            type_parameters,
         ),
 
         TsType::TsImportType(import_type) => {
@@ -179,7 +271,7 @@ fn resolve_type_elements_impl_type(
                 };
 
                 let resolved_elements =
-                    resolve_type_elements_impl_type(ctx, first_type_param, scope, None)?;
+                    resolve_type_elements_impl_type(ctx, first_type_param, scope)?;
 
                 return resolve_extract_prop_types(resolved_elements, scope.id);
             }
@@ -211,10 +303,10 @@ fn resolve_type_elements_impl_type(
 
                 match &resolved.value {
                     TypeOrDecl::Type(ts_type) => {
-                        resolve_type_elements_impl_type(ctx, ts_type, scope, None)
+                        resolve_type_elements_impl_type(ctx, ts_type, scope)
                     }
                     TypeOrDecl::Decl(decl) => {
-                        resolve_type_elements_impl_decl(ctx, &decl.borrow(), scope, None)
+                        resolve_type_elements_impl_decl(ctx, &decl.borrow(), scope)
                     }
                 }
             } else {
@@ -244,22 +336,15 @@ fn resolve_type_elements_impl_decl(
     ctx: &mut TypeResolveContext,
     decl: &Decl,
     scope: &TypeScope,
-    type_parameters: TypeParameters,
 ) -> ResolutionResult<ResolvedElements> {
-    // TODO Implementing a check for `@vue-ignore` requires access to comments
-    // if (
-    //   node.leadingComments &&
-    //   node.leadingComments.some(c => c.value.includes('@vue-ignore'))
-    // ) {
-    //   return { props: {} }
-    // }
+    if ctx.script_comments.has_vue_ignore(decl.span()) {
+        return Ok(ResolvedElements::default());
+    }
 
     match decl {
-        Decl::TsInterface(interface) => {
-            resolve_interface_members(ctx, interface, scope, type_parameters)
-        }
+        Decl::TsInterface(interface) => resolve_interface_members(ctx, interface, scope),
         Decl::TsTypeAlias(ts_type_alias) => {
-            resolve_type_elements_impl_type(ctx, &ts_type_alias.type_ann, scope, type_parameters)
+            resolve_type_elements_impl_type(ctx, &ts_type_alias.type_ann, scope)
         }
         _ => Err(error(ScriptErrorKind::ResolveTypeUnresolvable, decl.span())),
     }
@@ -270,11 +355,46 @@ enum TypeRefOrExprWithTypeArgs<'t> {
     TsExprWithTypeArgs(&'t TsExprWithTypeArgs),
 }
 
+fn type_node_in_scope(ty: &TsType, owner_scope: usize) -> ScopeTypeNode {
+    ScopeTypeNode {
+        owner_scope,
+        ..ScopeTypeNode::from_type(ty.clone())
+    }
+}
+
+fn instantiate_type_scope(
+    ctx: &mut TypeResolveContext,
+    declaration_scope: &TypeScope,
+    caller_scope: &TypeScope,
+    params: &TsTypeParamDecl,
+    args: Option<&TsTypeParamInstantiation>,
+) -> TypeScopeContainer {
+    let scope = ctx.create_child_scope(declaration_scope);
+    {
+        let mut scope = scope.borrow_mut();
+        scope.is_generic_scope = true;
+        let scope_id = scope.id;
+        for (index, param) in params.params.iter().enumerate() {
+            let (ty, owner_scope) = if let Some(arg) = args.and_then(|args| args.params.get(index))
+            {
+                (arg.as_ref(), caller_scope.id)
+            } else if let Some(default) = param.default.as_deref() {
+                (default, scope_id)
+            } else {
+                continue;
+            };
+            scope
+                .types
+                .insert(param.name.sym.clone(), type_node_in_scope(ty, owner_scope));
+        }
+    }
+    scope
+}
+
 fn resolve_type_elements_impl_type_ref_or_expr_with_type_args(
     ctx: &mut TypeResolveContext,
     node: TypeRefOrExprWithTypeArgs,
     scope: &TypeScope,
-    type_parameters: TypeParameters,
 ) -> ResolutionResult<ResolvedElements> {
     let (reference_type, node_type_params, span) = match node {
         TypeRefOrExprWithTypeArgs::TsTypeRef(type_ref, ts_type) => (
@@ -326,57 +446,38 @@ fn resolve_type_elements_impl_type_ref_or_expr_with_type_args(
                 ));
             };
 
-            let resolved_elements =
-                resolve_type_elements_impl_type(ctx, first_type_param, scope, type_parameters)?;
+            let resolved_elements = resolve_type_elements_impl_type(ctx, first_type_param, scope)?;
             return resolve_extract_prop_types(resolved_elements, scope.id);
         }
         _ => {}
     }
 
-    let resolved = resolve_type_reference(ctx, reference_type, scope);
-    if let Some(resolved) = resolved {
-        let mut type_params = None;
-
-        // Condition:
-        // (resolved.type === 'TSTypeAliasDeclaration' ||
-        //    resolved.type === 'TSInterfaceDeclaration') &&
-        // resolved.typeParameters &&
-        // node.typeParameters
-        if let TypeOrDecl::Decl(ref rc) = resolved.value {
-            let decl: &Decl = &rc.borrow();
-            let resolved_type_params = match decl {
-                Decl::TsTypeAlias(ts_type_alias_decl) => ts_type_alias_decl.type_params.as_ref(),
-                Decl::TsInterface(ts_interface_decl) => ts_interface_decl.type_params.as_ref(),
-                _ => None,
-            };
-
-            if let (Some(resolved_type_params), Some(node_type_params)) =
-                (resolved_type_params, node_type_params)
-            {
-                let mut new_type_params = HashMap::default();
-                for (i, p) in resolved_type_params.params.iter().enumerate() {
-                    let param: Option<&TsType> = type_parameters
-                        .and_then(|v| v.get(&p.name.sym))
-                        .or_else(|| node_type_params.params.get(i).map(|v| v.as_ref()));
-
-                    if let Some(param) = param {
-                        new_type_params.insert(p.name.sym.to_owned(), param.to_owned());
-                    }
-                }
-
-                type_params = Some(new_type_params);
-            }
-        }
-
-        let scope = ctx.get_scope_or_root(resolved.owner_scope);
-        let scope = &*scope.borrow();
-
+    if let Some(resolved) = resolve_type_reference(ctx, reference_type, scope) {
+        let owner_scope = ctx.get_scope_or_root(resolved.owner_scope);
+        let owner_scope = owner_scope.borrow();
         return match resolved.value {
-            TypeOrDecl::Type(ref ts_type) => {
-                resolve_type_elements_impl_type(ctx, ts_type, scope, type_params.as_ref())
+            TypeOrDecl::Type(ts_type) => {
+                resolve_type_elements_impl_type(ctx, &ts_type, &owner_scope)
             }
-            TypeOrDecl::Decl(ref decl) => {
-                resolve_type_elements_impl_decl(ctx, &decl.borrow(), scope, type_params.as_ref())
+            TypeOrDecl::Decl(decl) => {
+                let decl = decl.borrow();
+                let params = match decl.deref() {
+                    Decl::TsTypeAlias(decl) => decl.type_params.as_deref(),
+                    Decl::TsInterface(decl) => decl.type_params.as_deref(),
+                    _ => None,
+                };
+                if let Some(params) = params {
+                    let scope = instantiate_type_scope(
+                        ctx,
+                        &owner_scope,
+                        scope,
+                        params,
+                        node_type_params.map(Box::as_ref),
+                    );
+                    resolve_type_elements_impl_decl(ctx, &decl, &scope.borrow())
+                } else {
+                    resolve_type_elements_impl_decl(ctx, &decl, &owner_scope)
+                }
             }
         };
     }
@@ -385,12 +486,8 @@ fn resolve_type_elements_impl_type_ref_or_expr_with_type_args(
         return Err(error(ScriptErrorKind::ResolveTypeUnsupported, span));
     };
 
-    if let Some(type_param) = type_parameters.and_then(|v| v.get(type_name_single)) {
-        return resolve_type_elements_impl_type(ctx, type_param, scope, type_parameters);
-    }
-
     if SUPPORTED_BUILTINS_SET.contains(type_name_single) {
-        return resolve_builtin(ctx, node, type_name_single, scope, type_parameters);
+        return resolve_builtin(ctx, node, type_name_single, scope);
     } else if let ("ReturnType", Some(type_params)) =
         (type_name_single.as_str(), node_type_params.as_ref())
     {
@@ -450,7 +547,7 @@ fn resolve_type_elements_impl_type_ref_or_expr_with_type_args(
             };
 
             if let Some(ret) = return_type {
-                return resolve_type_elements_impl_type(ctx, ret, scope, None);
+                return resolve_type_elements_impl_type(ctx, ret, scope);
             }
         }
     }
@@ -462,32 +559,12 @@ fn type_elements_to_map(
     ctx: &mut TypeResolveContext,
     elements: &[TsTypeElement],
     scope: &TypeScope,
-    type_parameters: TypeParameters,
 ) -> ResolutionResult<ResolvedElements> {
     let mut result = ResolvedElements::default();
 
     for ts_type_element in elements.iter() {
         macro_rules! implementation {
             ($signature: ident, $value: expr) => {
-                let mut child_scope: Option<TypeScopeContainer> = None;
-                if let Some(type_parameters) = type_parameters {
-                    let new_child_scope_container = ctx.create_child_scope(scope);
-                    {
-                        let new_child_scope = &mut (*new_child_scope_container.borrow_mut());
-                        new_child_scope.is_generic_scope = true;
-                        new_child_scope.types.extend(
-                            type_parameters.iter().map(|(k, v)| {
-                                (k.to_owned(), ScopeTypeNode::from_type(v.to_owned()))
-                            }),
-                        );
-                    }
-                    child_scope = Some(new_child_scope_container);
-                }
-
-                // Use newly created child scope or the existing parent scope
-                let child_scope_ref = child_scope.as_deref().map(|v| v.borrow());
-                let scope = child_scope_ref.as_deref().unwrap_or(scope);
-
                 let name = get_id(&$signature.key);
                 if let (Some(name), false) = (name, $signature.computed) {
                     result.props.insert(
@@ -564,54 +641,23 @@ fn merge_elements(
                 continue;
             };
 
-            let (existing_type_ann, existing_optional) = match existing_value.value {
-                ResolvedPropValue::TsPropertySignature(ref s) => (s.type_ann.as_ref(), s.optional),
-                ResolvedPropValue::TsMethodSignature(ref s) => (s.type_ann.as_ref(), s.optional),
-            };
-
-            let Some(existing_type_ann) = existing_type_ann.map(|v| v.type_ann.as_ref()) else {
-                // No type annotation is not supported
+            let (Some(left), Some(right)) =
+                (existing_value.resolved_type(), new_value.resolved_type())
+            else {
                 continue;
             };
-
-            let (new_type_ann, new_optional, new_key) = match new_value.value {
-                ResolvedPropValue::TsPropertySignature(ref s) => {
-                    (s.type_ann.as_ref(), s.optional, &s.key)
-                }
-                ResolvedPropValue::TsMethodSignature(ref s) => {
-                    (s.type_ann.as_ref(), s.optional, &s.key)
-                }
-            };
-
-            let Some(new_type_ann) = new_type_ann.map(|v| v.type_ann.as_ref()) else {
-                // No type annotation is not supported
-                continue;
-            };
-
-            let types: Vec<Box<TsType>> = vec![
-                Box::new(existing_type_ann.to_owned()),
-                Box::new(new_type_ann.to_owned()),
-            ];
-
-            let union_or_intersection = match merge_as {
-                MergeElementsAs::Union => TsUnionOrIntersectionType::TsUnionType(TsUnionType {
-                    span: DUMMY_SP,
-                    types,
+            let property = ResolvedProp {
+                owner_scope: existing_value.owner_scope,
+                value: ResolvedPropValue::Merged(MergedProp {
+                    key: Box::new(new_value.key().clone()),
+                    optional: new_value.is_optional() || existing_value.is_optional(),
+                    ty: Rc::new(ResolvedType::Merge {
+                        kind: merge_as,
+                        left,
+                        right,
+                    }),
                 }),
-                MergeElementsAs::Intersection => {
-                    TsUnionOrIntersectionType::TsIntersectionType(TsIntersectionType {
-                        span: DUMMY_SP,
-                        types,
-                    })
-                }
             };
-
-            let property = create_property(
-                new_key.to_owned(),
-                Box::new(TsType::TsUnionOrIntersectionType(union_or_intersection)),
-                new_optional || existing_optional,
-                existing_value.owner_scope,
-            );
 
             result.props.insert(key, property);
         }
@@ -627,16 +673,17 @@ fn resolve_interface_members(
     ctx: &mut TypeResolveContext,
     interface_decl: &TsInterfaceDecl,
     scope: &TypeScope,
-    type_parameters: TypeParameters,
 ) -> ResolutionResult<ResolvedElements> {
-    let mut base = type_elements_to_map(ctx, &interface_decl.body.body, scope, type_parameters)?;
+    let mut base = type_elements_to_map(ctx, &interface_decl.body.body, scope)?;
 
     for ext in interface_decl.extends.iter() {
+        if ctx.script_comments.has_vue_ignore(ext.span) {
+            continue;
+        }
         let Ok(mut resolved) = resolve_type_elements_impl_type_ref_or_expr_with_type_args(
             ctx,
             TypeRefOrExprWithTypeArgs::TsExprWithTypeArgs(ext),
             scope,
-            None,
         ) else {
             return Err(error(ScriptErrorKind::ResolveTypeExtendsBaseType, ext.span));
         };
@@ -655,41 +702,29 @@ fn resolve_mapped_type(
     ctx: &mut TypeResolveContext,
     mapped_type: &TsMappedType,
     scope: &TypeScope,
-    type_parameters: TypeParameters,
 ) -> ResolutionResult<ResolvedElements> {
     let mut result = ResolvedElements::default();
 
-    let mut scope_id = scope.id;
-
-    let keys = if let Some(ref name_type) = mapped_type.name_type {
-        let child_scope = ctx.create_child_scope(scope);
-        let child_scope = &mut (*child_scope.borrow_mut());
-        scope_id = child_scope.id;
-
-        if let Some(constraint) = mapped_type.type_param.constraint.as_ref() {
-            // Object.assign(scope.types, { ...typeParameters, [name]: constraint })
-            if let Some(type_parameters) = type_parameters {
-                child_scope.types.extend(
-                    type_parameters
-                        .iter()
-                        .map(|(k, v)| (k.to_owned(), ScopeTypeNode::from_type(v.to_owned()))),
-                );
-            }
-            child_scope.types.insert(
-                mapped_type.type_param.name.sym.to_owned(),
-                ScopeTypeNode::from_type(*constraint.to_owned()),
-            );
-        }
-
-        resolve_string_type(ctx, name_type, child_scope)?
-    } else if let Some(ref constraint) = mapped_type.type_param.constraint {
-        resolve_string_type(ctx, constraint, scope)?
-    } else {
-        // Constraint must be present, otherwise we can't resolve
+    let Some(constraint) = mapped_type.type_param.constraint.as_deref() else {
         return Err(error(
             ScriptErrorKind::ResolveTypeUnresolvable,
             mapped_type.type_param.span,
         ));
+    };
+    let param_name = &mapped_type.type_param.name.sym;
+    let (keys, remapped_scope_id) = if let Some(ref name_type) = mapped_type.name_type {
+        let child_scope = ctx.create_child_scope(scope);
+        let child_scope = &mut (*child_scope.borrow_mut());
+        child_scope.is_generic_scope = true;
+        child_scope
+            .types
+            .insert(param_name.clone(), type_node_in_scope(constraint, scope.id));
+        (
+            resolve_string_type(ctx, name_type, child_scope)?,
+            Some(child_scope.id),
+        )
+    } else {
+        (resolve_string_type(ctx, constraint, scope)?, None)
     };
 
     let Some(ref type_ann) = mapped_type.type_ann else {
@@ -701,15 +736,30 @@ fn resolve_mapped_type(
     };
 
     for key in keys {
+        let literal_key = Str {
+            span: mapped_type.span,
+            value: key.to_owned(),
+            raw: None,
+        };
+        let scope_id = remapped_scope_id.unwrap_or_else(|| {
+            let property_scope = ctx.create_child_scope(scope);
+            let mut property_scope = property_scope.borrow_mut();
+            property_scope.is_generic_scope = true;
+            let binding = type_node_in_scope(
+                &TsType::TsLitType(TsLitType {
+                    span: mapped_type.span,
+                    lit: TsLit::Str(literal_key.clone()),
+                }),
+                property_scope.id,
+            );
+            property_scope.types.insert(param_name.clone(), binding);
+            property_scope.id
+        });
         // Note - we create literal strings as TS prop keys here.
         // This is done to uniformly represent all types of keys,
         // e.g. "foo", "foo-bar", "\uD800"
         let property = create_property(
-            Box::new(Expr::Lit(Lit::Str(Str {
-                span: mapped_type.span,
-                value: key.to_owned(),
-                raw: None,
-            }))),
+            Box::new(Expr::Lit(Lit::Str(literal_key))),
             type_ann.to_owned(),
             mapped_type.optional.is_some(),
             scope_id,
@@ -721,12 +771,11 @@ fn resolve_mapped_type(
     Ok(result)
 }
 
-#[allow(clippy::vec_box)]
 fn resolve_index_type(
     ctx: &mut TypeResolveContext,
     index_type: &TsIndexedAccessType,
     scope: &TypeScope,
-) -> ResolutionResult<Vec<Box<TsType>>> {
+) -> ResolutionResult<Vec<Rc<ResolvedType>>> {
     let TsIndexedAccessType {
         obj_type,
         index_type,
@@ -743,25 +792,15 @@ fn resolve_index_type(
         ..
     }) = index_type.as_ref()
     {
-        return resolve_array_element_type(ctx, obj_type, scope);
+        return Ok(resolve_array_element_type(ctx, obj_type, scope)?
+            .into_iter()
+            .map(|ty| Rc::new(ResolvedType::Scoped(ty)))
+            .collect());
     }
 
-    let resolved = resolve_type_elements_impl_type(ctx, obj_type, scope, None)?;
+    let resolved = resolve_type_elements_impl_type(ctx, obj_type, scope)?;
     let mut props = resolved.props;
-    let mut types = Vec::<Box<TsType>>::new();
-
-    macro_rules! implementation {
-        ($resolved_prop: ident) => {
-            let target_type = match $resolved_prop.value {
-                ResolvedPropValue::TsPropertySignature(ref s) => &s.type_ann,
-                ResolvedPropValue::TsMethodSignature(ref s) => &s.type_ann,
-            };
-
-            if let &Some(ref type_ann) = target_type {
-                types.push(type_ann.type_ann.to_owned());
-            }
-        };
-    }
+    let mut types = Vec::new();
 
     if let TsType::TsKeywordType(TsKeywordType {
         kind: TsKeywordTypeKind::TsStringKeyword,
@@ -770,7 +809,7 @@ fn resolve_index_type(
     {
         // Values of the map
         for (_key, value) in props.drain(..) {
-            implementation!(value);
+            types.extend(value.resolved_type());
         }
     } else {
         // Values of the string type
@@ -780,29 +819,30 @@ fn resolve_index_type(
                 continue;
             };
 
-            implementation!(value);
+            types.extend(value.resolved_type());
         }
     };
 
     Ok(types)
 }
 
-#[allow(clippy::vec_box)]
 fn resolve_array_element_type(
     ctx: &mut TypeResolveContext,
     array_element_type: &TsType,
     scope: &TypeScope,
-) -> ResolutionResult<Vec<Box<TsType>>> {
+) -> ResolutionResult<Vec<ScopeTypeNode>> {
     match array_element_type {
         // type[]
-        TsType::TsArrayType(array_type) => Ok(vec![array_type.elem_type.to_owned()]),
+        TsType::TsArrayType(array_type) => {
+            Ok(vec![type_node_in_scope(&array_type.elem_type, scope.id)])
+        }
 
         // tuple
         TsType::TsTupleType(tuple_type) => Ok(tuple_type
             .elem_types
             .iter()
-            .map(|t| t.ty.to_owned())
-            .collect_vec()),
+            .map(|t| type_node_in_scope(&t.ty, scope.id))
+            .collect()),
 
         TsType::TsTypeRef(type_ref) => {
             let ref_name = get_reference_name_from_entity(&type_ref.type_name);
@@ -817,8 +857,8 @@ fn resolve_array_element_type(
                 return Ok(type_params
                     .params
                     .iter()
-                    .map(|it| it.to_owned())
-                    .collect_vec());
+                    .map(|ty| type_node_in_scope(ty, scope.id))
+                    .collect());
             }
 
             // Reference
@@ -826,7 +866,8 @@ fn resolve_array_element_type(
                 resolve_type_reference(ctx, ReferenceTypes::TsType(array_element_type), scope)
                 && let TypeOrDecl::Type(ts_type) = &resolved.value
             {
-                return resolve_array_element_type(ctx, ts_type, scope);
+                let owner_scope = ctx.get_scope_or_root(resolved.owner_scope);
+                return resolve_array_element_type(ctx, ts_type, &owner_scope.borrow());
             };
 
             Err(error(
@@ -1069,7 +1110,8 @@ fn resolve_string_type(
                     ));
                 };
 
-                return resolve_string_type(ctx, ts_type, scope);
+                let owner_scope = ctx.get_scope_or_root(resolved.owner_scope);
+                return resolve_string_type(ctx, ts_type, &owner_scope.borrow());
             }
 
             let TsEntityName::Ident(ref type_name_ident) = type_ref.type_name else {
@@ -1191,7 +1233,6 @@ fn resolve_builtin(
     node: TypeRefOrExprWithTypeArgs,
     name: &str,
     scope: &TypeScope,
-    type_parameters: TypeParameters,
 ) -> ResolutionResult<ResolvedElements> {
     let (type_params, span) = match node {
         TypeRefOrExprWithTypeArgs::TsTypeRef(type_ref, _) => {
@@ -1214,7 +1255,7 @@ fn resolve_builtin(
         ));
     };
 
-    let mut t = resolve_type_elements_impl_type(ctx, first_type_param, scope, type_parameters)?;
+    let mut t = resolve_type_elements_impl_type(ctx, first_type_param, scope)?;
 
     match name {
         "Partial" | "Required" => {
@@ -1224,6 +1265,7 @@ fn resolve_builtin(
                 match prop.value {
                     ResolvedPropValue::TsPropertySignature(ref mut s) => s.optional = is_optional,
                     ResolvedPropValue::TsMethodSignature(ref mut s) => s.optional = is_optional,
+                    ResolvedPropValue::Merged(ref mut s) => s.optional = is_optional,
                 }
             }
 
@@ -1369,6 +1411,13 @@ fn inner_resolve_type_reference<'t>(
     };
 
     if let Some(name_single) = name_single {
+        if scope.is_generic_scope
+            && !only_exported
+            && !matches!(ts_type, ReferenceTypes::TsType(TsType::TsTypeQuery(_)))
+            && let Some(binding) = scope.types.get(name_single)
+        {
+            return Some(binding.clone());
+        }
         if scope.imports.contains_key(name_single) {
             return resolve_type_from_import(ctx, ts_type, name_single, scope);
         };
@@ -2188,6 +2237,10 @@ pub fn infer_runtime_type_type(
     scope: &TypeScope,
     is_key_of: bool,
 ) -> TypesSet {
+    if ctx.script_comments.has_vue_ignore(ts_type.span()) {
+        return TypesSet::from(Types::Unknown);
+    }
+
     macro_rules! return_value {
         ($v: expr) => {
             FlagSet::from($v)
@@ -2236,6 +2289,28 @@ pub fn infer_runtime_type_type(
         TsType::TsTypeRef(type_ref) => 't: {
             let resolved = resolve_type_reference(ctx, ReferenceTypes::TsType(ts_type), scope);
             if let Some(resolved) = resolved {
+                if let TypeOrDecl::Decl(decl) = &resolved.value
+                    && let Decl::TsTypeAlias(alias) = decl.borrow().deref()
+                    && let Some(params) = alias.type_params.as_deref()
+                {
+                    // Bound recursive generic aliases while allowing nested instantiations
+                    if ctx.runtime_alias_depth >= MAX_RUNTIME_ALIAS_DEPTH {
+                        return return_value!(Types::Unknown);
+                    }
+                    ctx.runtime_alias_depth += 1;
+                    let owner_scope = ctx.get_scope_or_root(resolved.owner_scope);
+                    let scope = instantiate_type_scope(
+                        ctx,
+                        &owner_scope.borrow(),
+                        scope,
+                        params,
+                        type_ref.type_params.as_deref(),
+                    );
+                    let types =
+                        infer_runtime_type_type(ctx, &alias.type_ann, &scope.borrow(), is_key_of);
+                    ctx.runtime_alias_depth -= 1;
+                    return types;
+                }
                 return infer_runtime_type(ctx, &resolved, resolved.owner_scope, is_key_of);
             }
 
@@ -2309,6 +2384,23 @@ pub fn infer_runtime_type_type(
                     "ReadonlyMap" => return return_value!(Types::Map),
                     "ReadonlySet" => return return_value!(Types::Set),
 
+                    // Vue ref wrappers fall back to their known names when imports cannot resolve
+                    "Ref" | "ShallowRef" | "ComputedRef" | "WritableComputedRef" => {
+                        return return_value!(Types::Object);
+                    }
+                    "MaybeRef" | "MaybeRefOrGetter" => {
+                        let mut types = TypesSet::from(Types::Object);
+                        if ident.sym == "MaybeRefOrGetter" {
+                            types |= Types::Function;
+                        }
+                        if let Some(inner) =
+                            type_ref.type_params.as_ref().and_then(|v| v.params.first())
+                        {
+                            types |= infer_runtime_type_type(ctx, inner, scope, false);
+                        }
+                        return types;
+                    }
+
                     "NonNullable" => {
                         if let Some(first_type_param) =
                             type_ref.type_params.as_ref().and_then(|v| v.params.first())
@@ -2359,12 +2451,34 @@ pub fn infer_runtime_type_type(
             return flattened;
         }
 
+        // Preserve the runtime type of `T` through `{ [K in keyof T]: T[K] }`
+        TsType::TsMappedType(mapped) if scope.is_generic_scope => {
+            if let Some(TsType::TsTypeOperator(constraint)) =
+                mapped.type_param.constraint.as_deref()
+                && constraint.op == TsTypeOperatorOp::KeyOf
+                && let TsType::TsTypeRef(constraint_ref) = constraint.type_ann.as_ref()
+                && let TsEntityName::Ident(target) = &constraint_ref.type_name
+                && let Some(TsType::TsIndexedAccessType(access)) = mapped.type_ann.as_deref()
+                && let TsType::TsTypeRef(object) = access.obj_type.as_ref()
+                && matches!(&object.type_name, TsEntityName::Ident(ident) if ident.sym == target.sym)
+                && let TsType::TsTypeRef(index) = access.index_type.as_ref()
+                && matches!(&index.type_name, TsEntityName::Ident(ident) if ident.sym == mapped.type_param.name.sym)
+                && let Some(target) = scope.types.get(&target.sym)
+            {
+                return infer_runtime_type(ctx, target, target.owner_scope, false);
+            }
+        }
+
         TsType::TsIndexedAccessType(index_type) => {
             let Ok(types) = resolve_index_type(ctx, index_type, scope) else {
                 // Soft-fail
                 return return_value!(Types::Unknown);
             };
-            return flatten_types(ctx, &types, scope, is_key_of);
+            let mut result = TypesSet::default();
+            for ty in &types {
+                result |= ty.infer_runtime_type(ctx, is_key_of);
+            }
+            return result;
         }
 
         TsType::TsImportType(_) => {
@@ -2493,6 +2607,7 @@ pub fn infer_runtime_type_resolved_prop(
     let scope = &*scope.borrow();
 
     match resolved_prop.value {
+        ResolvedPropValue::Merged(ref prop) => prop.ty.infer_runtime_type(ctx, false),
         ResolvedPropValue::TsMethodSignature(_) => TypesSet::from(Types::Function),
         ResolvedPropValue::TsPropertySignature(ref ts_property_signature) => {
             match ts_property_signature.type_ann.as_ref() {
@@ -2558,6 +2673,11 @@ fn resolve_extract_prop_types(
             }
             ResolvedPropValue::TsMethodSignature(ref s) => {
                 (&s.key, s.type_ann.as_ref().map(|v| &v.type_ann))
+            }
+            ResolvedPropValue::Merged(ref prop) => {
+                // Reverse inference does not support union or intersection annotations
+                *raw = unknown_extracted_prop(&prop.key, scope_id, true);
+                continue;
             }
         };
 
@@ -2669,6 +2789,10 @@ fn reverse_infer_type_impl(
     }
 
     // When couldn't infer, simply return `null`
+    unknown_extracted_prop(key, scope_id, optional)
+}
+
+fn unknown_extracted_prop(key: &Expr, scope_id: usize, optional: bool) -> ResolvedProp {
     create_property(
         Box::new(key.to_owned()),
         Box::new(TsType::TsKeywordType(TsKeywordType {
@@ -2802,6 +2926,7 @@ impl Spanned for ResolvedProp {
         match self.value {
             ResolvedPropValue::TsPropertySignature(ref s) => s.span,
             ResolvedPropValue::TsMethodSignature(ref s) => s.span,
+            ResolvedPropValue::Merged(ref prop) => prop.key.span(),
         }
     }
 }
@@ -3320,6 +3445,33 @@ mod tests {
     }
 
     #[test]
+    // utility type: mapped type with Omit and Pick
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts#L320-L335
+    // Adaptation: runtime type arrays become TypesSet values
+    fn utility_type_mapped_type_with_omit_and_pick() {
+        let resolved = resolve(
+            r#"
+      type Optional<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>
+      interface Test {
+        foo: string;
+        bar?: string;
+      }
+      type OptionalTest = Optional<Test, 'foo'>
+      defineProps<OptionalTest>()
+    "#,
+        );
+        assert_eq!(resolved.props.len(), 2);
+        assert_eq!(
+            resolved.props.get(&wtf8_atom!("foo")),
+            Some(&FlagSet::from(Types::String))
+        );
+        assert_eq!(
+            resolved.props.get(&wtf8_atom!("bar")),
+            Some(&FlagSet::from(Types::String))
+        );
+    }
+
+    #[test]
     fn utility_type_readonly_array() {
         let resolved = resolve("defineProps<{ foo: ReadonlyArray<string> }>()");
 
@@ -3649,7 +3801,7 @@ mod tests {
         );
         assert_eq!(
             resolved.props.get(&wtf8_atom!("bar")),
-            Some(&FlagSet::from(Types::Unknown))
+            Some(&(Types::String | Types::Number))
         );
     }
 
@@ -4157,6 +4309,230 @@ mod tests {
         );
     }
 
+    // Missing local-type cases from
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts
+    // Filesystem/module-resolution cases need an import resolver and remain outside this port
+    macro_rules! case {
+        ($name:ident, $source:expr, [$($key:literal => $kind:expr),* $(,)?]) => {
+            #[test]
+            fn $name() {
+                let actual = resolve($source).props;
+                let expected: FxIndexMap<Wtf8Atom, TypesSet> = [$(
+                    (wtf8_atom!($key), FlagSet::from($kind))
+                ),*].into_iter().collect();
+                assert_eq!(actual, expected);
+            }
+        };
+    }
+
+    case!(leading_intersection_type_with_ignore, r#"
+    type Foo = { foo: number }
+    type Bar = { bar: boolean }
+    defineProps</* @vue-ignore */ Foo & Bar>()
+    "#, ["bar" => Types::Boolean]);
+
+    case!(leading_union_type_with_ignore, r#"
+    type Foo = { foo: number }
+    type Bar = { bar: boolean }
+    defineProps</* @vue-ignore */ Foo | Bar>()
+    "#, ["bar" => Types::Boolean]);
+
+    case!(ts_property_signature_with_ignore, r#"
+      type Foo = string
+      defineProps<{ foo: /* @vue-ignore */ Foo }>()
+    "#, ["foo" => Types::Unknown]);
+
+    case!(ts_mapped_type_with_indexed_access, r#"
+      type Prettify<T> = { [K in keyof T]: T[K] } & {}
+      type Side = 'top' | 'right' | 'bottom' | 'left'
+      type AlignedPlacement = `${Side}-${Alignment}`
+      type Alignment = 'start' | 'end'
+      type Placement = Prettify<Side | AlignedPlacement>
+      defineProps<{placement?: Placement}>()
+    "#, ["placement" => Types::String | Types::Object]);
+
+    // type alias declaration / #13240
+    case!(type_alias_declaration_function_type, r#"
+      type FunFoo<O> = (item: O) => boolean;
+      type FunBar = FunFoo<number>;
+      defineProps<{
+        foo?: FunFoo<number>;
+        bar?: FunBar;
+      }>()
+      "#, ["foo" => Types::Function, "bar" => Types::Function]);
+
+    case!(type_alias_declaration_with_intersection_type, r#"
+      type Brand<T> = T & {};
+      defineProps<{
+        foo: Brand<string>;
+      }>()
+      "#, ["foo" => Types::String | Types::Object]);
+
+    case!(type_alias_declaration_with_union_type, r#"
+        type Wrapped<T> = T | symbol | number
+        defineProps<{foo?: Wrapped<boolean>}>()
+      "#, ["foo" => Types::Boolean | Types::Symbol | Types::Number]);
+
+    // #14729 — original user repro shape
+    #[test]
+    fn maybe_ref_wrapped_array_type_in_interface_inheritance_chain() {
+        let resolved = resolve(
+            r#"
+        import type { MaybeRef } from 'unresolvable-pkg-xyz'
+        type OptionItem = { label: string; value: string | number }
+        type FormItemOptions<T = any, C = any> =
+          | MaybeRef<OptionItem[]>
+          | Promise<OptionItem[]>
+          | ((row: T, context: C) => OptionItem[] | Promise<OptionItem[]>)
+        interface ISelectable<T = any, C = any> {
+          options?: FormItemOptions<T, C>
+        }
+        interface XSelectProps<T = any, C = any> extends ISelectable<T, C> {
+          modelValue?: unknown
+        }
+        defineProps<XSelectProps>()
+      "#,
+        );
+        // 'Array' must be present so that array values pass runtime type check
+        assert!(
+            resolved
+                .props
+                .get(&wtf8_atom!("options"))
+                .expect("options must resolve")
+                .contains(Types::Array | Types::Promise | Types::Function)
+        );
+    }
+
+    // #14729
+    case!(vue_ref_wrapper_types_in_union_are_inferred_when_source_is_unresolvable, r#"
+        import type {
+          MaybeRef,
+          Ref,
+          ShallowRef,
+          ComputedRef,
+          WritableComputedRef,
+          MaybeRefOrGetter,
+        } from 'unresolvable-pkg-xyz'
+        defineProps<{
+          a?: MaybeRef<string[]> | Promise<string[]> | (() => string[])
+          b?: Ref<number>
+          c?: ShallowRef<number>
+          d?: ComputedRef<number>
+          e?: WritableComputedRef<number>
+          f?: MaybeRefOrGetter<boolean>
+        }>()
+      "#, ["a" => Types::Object | Types::Array | Types::Promise | Types::Function,
+            "b" => Types::Object, "c" => Types::Object, "d" => Types::Object,
+            "e" => Types::Object, "f" => Types::Object | Types::Function | Types::Boolean]);
+
+    case!(generic_type_w_default_type_parameters, r#"
+        type A<T = boolean> = { a?: T }
+        interface B<T = boolean> { b?: T }
+        interface CBase<T = boolean> { c?: T }
+        interface C extends CBase {}
+        type D<X, Y = X> = { d1?: X; d2?: Y }
+        type E<T = boolean> = T
+        defineProps<A & B & C & D<number> & { e?: E }>()
+      "#, ["a" => Types::Boolean, "b" => Types::Boolean, "c" => Types::Boolean,
+            "d1" => Types::Number, "d2" => Types::Number, "e" => Types::Boolean]);
+
+    case!(generic_type_w_explicit_type_argument_and_same_named_outer_parameter, r#"
+        type Inner<T> = { foo?: T }
+        interface Base<T> { baz?: T }
+        interface Props<T> extends Base<boolean> { qux?: T }
+        type Wrapper<T> = Inner<boolean> & Props<T> & { bar?: T }
+        defineProps<Wrapper<string>>()
+      "#, ["foo" => Types::Boolean, "baz" => Types::Boolean,
+            "qux" => Types::String, "bar" => Types::String]);
+
+    case!(generic_type_w_type_parameter_forwarded_under_another_name, r#"
+        type Box<V> = V
+        type Inner<U> = { foo?: U; bar?: Box<U>; baz?: Box<U | string> }
+        interface Base<U> { qux?: U }
+        interface Props<T> extends Base<T> {}
+        type Wrapper<T> = Inner<T> & Props<T> & Box<{ quux?: T[] | T }>
+        defineProps<Wrapper<boolean>>()
+      "#, ["foo" => Types::Boolean, "bar" => Types::Boolean,
+            "baz" => Types::Boolean | Types::String, "qux" => Types::Boolean,
+            "quux" => Types::Array | Types::Boolean]);
+
+    case!(generic_type_w_mapped_type_over_type_parameter, r#"
+        type Flags<K extends string, V = boolean> = { [P in K]?: V }
+        defineProps<Flags<'a' | 'b'> & Partial<Flags<'c', string>>>()
+      "#, ["a" => Types::Boolean, "b" => Types::Boolean, "c" => Types::String]);
+
+    case!(generic_type_w_key_remapping_over_type_parameter, r#"
+        type Remap<K extends string> = { [P in K as Uppercase<P>]?: boolean }
+        defineProps<Remap<'a'> & Remap<'b'>>()
+      "#, ["A" => Types::Boolean, "B" => Types::Boolean]);
+
+    case!(generic_type_w_mapped_type_key_shadowing_a_type_parameter, r#"
+        type Flags<T> = { [T in 'on']?: T }
+        defineProps<Flags<boolean>>()
+      "#, ["on" => Types::String]);
+
+    case!(generic_type_w_parenthesized_type, r#"
+        type A<T> = (T)
+        type B<T = boolean> = (T) | null
+        defineProps<{ a?: A<boolean>; b?: B }>()
+      "#, ["a" => Types::Boolean, "b" => Types::Boolean | Types::Null]);
+
+    // generic parameter scope regressions (local cases only)
+    // https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts#L2510-L2622
+    // Adaptation: snake_case names; exact property maps use TypesSet instead of arrays
+    // cspell:ignore unshadowed
+    case!(default_alias_parameters_shadow_module_types, r#"
+      type T = boolean
+      type Flag<T = string> = T
+      defineProps<{ flag?: Flag }>()
+      "#, ["flag" => Types::String]);
+
+    case!(carries_default_parameters_through_utility_and_indexed_access_types, r#"
+      type Flag<T = boolean> = NonNullable<T>
+      type Value<T = { checked: boolean }> = T['checked']
+      defineProps<{ flag?: Flag; checked?: Value }>()
+      "#, ["flag" => Types::Boolean, "checked" => Types::Boolean]);
+
+    case!(isolates_remapped_keys_and_values_for_each_instantiation, r#"
+      type Flags<K extends string, T = boolean> = {
+        [P in K as `is${Capitalize<P>}`]?: T
+      }
+      defineProps<Flags<'a'> & Flags<'b', string>>()
+      "#, ["isA" => Types::Boolean, "isB" => Types::String]);
+
+    case!(substitutes_unshadowed_parameters_inside_forwarded_mapped_arguments, r#"
+      type Box<U> = U
+      type Flags<T, K extends string> = Box<{ [T in K]?: boolean }>
+      defineProps<Flags<number, 'flag'>>()
+      "#, ["flag" => Types::Boolean]);
+
+    case!(keeps_member_scopes_separate_across_instantiations, r#"
+      type Props<T> = { flag?: T }
+      defineProps<Props<string> | Props<boolean>>()
+      "#, ["flag" => Types::String | Types::Boolean]);
+
+    case!(keeps_scopes_for_merged_indexed_members, r#"
+      type Box<T> = { value: T }
+      type Values = Box<string> | Box<boolean>
+      type Fields = Box<{ a: string }> | Box<{ b: boolean }>
+      defineProps<Fields['value'] & { flag: Values['value'] }>()
+      "#, ["a" => Types::String, "b" => Types::Boolean,
+            "flag" => Types::String | Types::Boolean]);
+
+    case!(keeps_indexed_access_caches_separate_across_instantiations, r#"
+      type Box<T> = { value: T }
+      type Unbox<T> = Box<T>['value']
+      defineProps<{
+        a?: Unbox<string>
+        b?: Unbox<boolean>
+      }>()
+      "#, ["a" => Types::String, "b" => Types::Boolean]);
+
+    case!(indexed_access_does_not_change_the_scope_of_a_shared_member_type, r#"
+      type Box<T> = { value?: T }
+      defineProps<{ indexed?: Box<boolean>['value'] } & Box<string>>()
+      "#, ["indexed" => Types::Boolean, "value" => Types::String]);
+
     #[derive(Debug)]
     struct ResolveResult {
         props: FxIndexMap<Wtf8Atom, TypesSet>,
@@ -4171,7 +4547,7 @@ mod tests {
     }
 
     fn try_resolve(code: &str) -> ResolutionResult<ResolveResult> {
-        let (script_setup_content, _) =
+        let (script_setup_content, comments) =
             parse_typescript_module(code, 0, TsSyntax::default()).expect("Should parse");
 
         let span = script_setup_content.span;
@@ -4203,6 +4579,7 @@ mod tests {
                 node_transforms: Default::default(),
             },
         );
+        ctx.script_comments = std::iter::once(comments).collect();
 
         let mut errors = vec![];
         if let Some(ref mut script_setup) = sfc_descriptor.script_setup {

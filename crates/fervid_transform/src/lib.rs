@@ -28,8 +28,18 @@ pub fn transform_sfc(
     options: TransformSfcOptions<'_>,
     errors: &mut Vec<TransformError>,
 ) -> TransformSfcResult {
+    transform_sfc_with_script_comments(sfc_descriptor, options, ScriptComments::default(), errors)
+}
+
+pub fn transform_sfc_with_script_comments(
+    sfc_descriptor: SfcDescriptor,
+    options: TransformSfcOptions<'_>,
+    script_comments: ScriptComments,
+    errors: &mut Vec<TransformError>,
+) -> TransformSfcResult {
     // Create the context
     let mut ctx = TransformSfcContext::new(&sfc_descriptor, &options);
+    ctx.script_comments = script_comments;
 
     // Transform the scripts
     let mut transform_result = transform_and_record_scripts(
@@ -129,6 +139,8 @@ impl TransformSfcContext {
             bindings_helper,
             deps: Default::default(),
             scopes: vec![],
+            script_comments: ScriptComments::default(),
+            runtime_alias_depth: 0,
             directive_scopes: Default::default(),
             transform_asset_urls: options.transform_asset_urls.clone(),
             errors: vec![],

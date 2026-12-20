@@ -10,7 +10,10 @@ use fervid_core::{
 use fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 use swc_core::{
-    common::{DUMMY_SP, Span},
+    common::{
+        BytePos, DUMMY_SP, Span,
+        comments::{Comment, SingleThreadedComments},
+    },
     ecma::ast::{
         Decl, Expr, ExprOrSpread, Function, Id, ImportDecl, Module, ObjectLit, PropOrSpread, Str,
         TsType,
@@ -40,6 +43,8 @@ pub struct TransformSfcContext {
     pub transform_asset_urls: TransformAssetUrlsConfig,
     /// Scopes for types
     pub scopes: Vec<TypeScopeContainer>,
+    pub script_comments: ScriptComments,
+    pub runtime_alias_depth: u8,
     /// Scopes for directives
     pub directive_scopes: DirectiveScopes,
     pub errors: Vec<TransformError>,
@@ -52,6 +57,31 @@ pub struct TransformSfcContext {
     pub has_scoped_styles: bool,
     /// Whether there was a usage of `:slotted` or `::v-slotted` inside a scoped style
     pub slotted: bool,
+}
+
+/// Leading script comments keyed by the original SWC byte position
+#[derive(Default)]
+pub struct ScriptComments(HashMap<BytePos, Vec<Comment>>);
+
+impl FromIterator<SingleThreadedComments> for ScriptComments {
+    fn from_iter<T: IntoIterator<Item = SingleThreadedComments>>(comments: T) -> Self {
+        let mut leading_comments = HashMap::default();
+        for comments in comments {
+            let (leading, _) = comments.take_all();
+            leading_comments.extend(Rc::unwrap_or_clone(leading).into_inner());
+        }
+        Self(leading_comments)
+    }
+}
+
+impl ScriptComments {
+    pub(crate) fn has_vue_ignore(&self, span: Span) -> bool {
+        !span.is_dummy()
+            && self
+                .0
+                .get(&span.lo)
+                .is_some_and(|comments| comments.iter().any(|c| c.text.contains("@vue-ignore")))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -337,6 +367,8 @@ impl TransformSfcContext {
             props_destructure: PropsDestructureConfig::default(),
             deps: HashSet::default(),
             scopes: vec![],
+            script_comments: ScriptComments::default(),
+            runtime_alias_depth: 0,
             directive_scopes: Default::default(),
             transform_asset_urls: TransformAssetUrlsConfig::default(),
             errors: vec![],

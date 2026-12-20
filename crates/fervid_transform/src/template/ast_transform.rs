@@ -828,6 +828,18 @@ mod tests {
     }
 
     #[test]
+    fn it_resolves_defaults_across_slot_parameters() {
+        let (_, slot_props, body) = transform_component_slot_with_name(
+            None,
+            &["{ first = later, other = external }", "later"],
+            "first + other + later",
+        );
+
+        assert_eq!(slot_props, "{first=later,other=_ctx.external},later");
+        assert_eq!(body, "first+other+later");
+    }
+
+    #[test]
     fn it_preserves_v_slot_bindings_in_computed_keys() {
         // <Comp v-slot="{ [name]: value, name }">{{ value + name }}</Comp>
         let (slot_props, body) =

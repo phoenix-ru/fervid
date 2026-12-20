@@ -18,6 +18,7 @@ use crate::{
 };
 
 use super::{
+    hoisted_references::SetupLocalNames,
     macros::{TransformMacroResult, VarDeclHelper},
     utils::to_runtime_type_string,
 };
@@ -27,6 +28,8 @@ pub fn process_define_model(
     var_decl: Option<VarDeclHelper>,
     sfc_object_helper: &mut SfcExportedObjectHelper,
     bindings_helper: &mut BindingsHelper,
+    setup_locals: &SetupLocalNames,
+    errors: &mut Vec<TransformError>,
 ) -> TransformMacroResult {
     let mut define_model = read_define_model(&call_expr.args, call_expr.type_args.as_deref());
     let span = call_expr.span;
@@ -41,6 +44,10 @@ pub fn process_define_model(
             span,
             kind: ScriptErrorKind::DuplicateDefineModelName,
         }));
+    }
+
+    if let Some(prop_options) = define_model.prop_options.as_deref() {
+        setup_locals.check_hoisted_expr(prop_options, "defineModel", errors);
     }
 
     // Add to imports
@@ -147,7 +154,25 @@ fn read_define_model(
     // Get name. It may be a first argument, or may be omitted altogether (defaults to `modelValue`)
     let (name, is_first_arg_name) = match first_arg {
         Some(ExprOrSpread { spread: None, expr }) => match **expr {
+            // String literal (e.g. "foo")
             Expr::Lit(Lit::Str(ref name)) => (name.to_owned(), true),
+
+            // Simple template literal (e.g. `foo`)
+            Expr::Tpl(ref tpl)
+                if tpl.exprs.is_empty()
+                    && let [quasis] = tpl.quasis.as_slice()
+                    && let Some(ref cooked) = quasis.cooked =>
+            {
+                (
+                    Str {
+                        span: quasis.span,
+                        value: cooked.to_owned(),
+                        raw: None,
+                    },
+                    true,
+                )
+            }
+
             _ => (default_model_name!(), false),
         },
 

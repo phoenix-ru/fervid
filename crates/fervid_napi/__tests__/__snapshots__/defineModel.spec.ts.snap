@@ -99,6 +99,36 @@ export default _defineComponent({
 "
 `;
 
+exports[`defineModel() > usage w/ props destructure 1`] = `
+"import { defineComponent as _defineComponent, useModel as _useModel } from "vue";
+export default _defineComponent({
+    emits: [
+        "update:modelValue"
+    ],
+    props: {
+        x: {
+            type: Number,
+            required: true
+        },
+        "modelValue": {},
+        "modelModifiers": {}
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        const modelValue = _useModel(__props, "modelValue", {
+            set: (v)=>{
+                return v + __props.x;
+            }
+        });
+        return {
+            modelValue
+        };
+    }
+});
+"
+`;
+
 exports[`defineModel() > w/ Boolean And Function types, production mode 1`] = `
 "import { defineComponent as _defineComponent, useModel as _useModel } from "vue";
 export default _defineComponent({
@@ -167,6 +197,153 @@ export default {
         const count = _useModel(__props, "modelValue");
         return {
             count
+        };
+    }
+};
+"
+`;
+
+exports[`defineModel() > w/ props destructure, default factory using the props argument 1`] = `
+"import { defineComponent as _defineComponent, useModel as _useModel } from "vue";
+export default _defineComponent({
+    emits: [
+        "update:modelValue"
+    ],
+    props: {
+        x: {
+            type: Number,
+            required: false
+        },
+        "modelValue": {
+            default: (props)=>props.x
+        },
+        "modelModifiers": {}
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        const modelValue = _useModel(__props, "modelValue");
+        return {
+            modelValue
+        };
+    }
+});
+"
+`;
+
+exports[`defineModel() > w/ props destructure, local shadowing a destructured prop 1`] = `
+"import { defineComponent as _defineComponent, useModel as _useModel } from "vue";
+export default _defineComponent({
+    emits: [
+        "update:modelValue"
+    ],
+    props: {
+        x: {
+            type: Number,
+            required: false
+        },
+        "modelValue": {
+            default: ()=>{
+                const x = 1;
+                return x;
+            }
+        },
+        "modelModifiers": {}
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        const modelValue = _useModel(__props, "modelValue");
+        return {
+            modelValue
+        };
+    }
+});
+"
+`;
+
+exports[`defineModel() > w/ props destructure, nested var shadowing a destructured prop 1`] = `
+"import { defineComponent as _defineComponent, useModel as _useModel } from "vue";
+export default _defineComponent({
+    emits: [
+        "update:modelValue"
+    ],
+    props: {
+        x: {
+            type: Number,
+            required: false
+        },
+        "modelValue": {
+            default: ()=>{
+                if (true) {
+                    var x = 1;
+                }
+                return x;
+            }
+        },
+        "modelModifiers": {}
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        const modelValue = _useModel(__props, "modelValue");
+        return {
+            modelValue
+        };
+    }
+});
+"
+`;
+
+exports[`defineModel() > w/ template literal name 1`] = `
+"import { useModel as _useModel } from "vue";
+export default {
+    emits: [
+        "update:x",
+        "update:y"
+    ],
+    props: {
+        "x": {
+            default: 100
+        },
+        "xModifiers": {},
+        "y": {
+            default: 200
+        },
+        "yModifiers": {}
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        const x = _useModel(__props, "x");
+        const y = _useModel(__props, "y");
+        return {
+            x,
+            y
+        };
+    }
+};
+"
+`;
+
+exports[`defineModel() > w/ template literal name with expressions falls back to modelValue 1`] = `
+"import { useModel as _useModel } from "vue";
+export default {
+    emits: [
+        "update:modelValue"
+    ],
+    props: {
+        "modelValue": \`\${name}\`,
+        "modelModifiers": {}
+    },
+    __name: "anonymous",
+    setup (__props, { expose: __expose }) {
+        __expose();
+        const name = 'x';
+        const m = _useModel(__props, "modelValue", \`\${name}\`);
+        return {
+            name,
+            m
         };
     }
 };
@@ -308,6 +485,36 @@ export default _defineComponent({
     __name: "anonymous",
     setup (__props) {
         const modelValue = _useModel<number | (() => number)>(__props, "modelValue");
+    }
+});
+"
+`;
+
+exports[`defineModel() > w/ types, production mode, generic type alias w/ default type parameter 1`] = `
+"import { defineComponent as _defineComponent, useModel as _useModel } from "vue";
+export default _defineComponent({
+    emits: [
+        "update:flag",
+        "update:checked"
+    ],
+    props: {
+        'flag': {
+            type: Boolean
+        },
+        "flagModifiers": {},
+        'checked': {
+            type: Boolean
+        },
+        "checkedModifiers": {}
+    },
+    __name: "anonymous",
+    setup (__props) {
+        type Flag<T = boolean> = T;
+        type Model<T = boolean> = {
+            value: T;
+        };
+        const flag = _useModel<Flag>(__props, 'flag');
+        const checked = _useModel<Model['value']>(__props, 'checked');
     }
 });
 "

@@ -19,7 +19,7 @@ use crate::{
     error::{ScriptError, ScriptErrorKind, TransformError},
     script::{
         resolve_type::{
-            ResolutionResult, ResolvedPropValue, TypeResolveContext, Types, TypesSet,
+            ResolutionResult, TypeResolveContext, Types, TypesSet,
             infer_runtime_type_resolved_prop, resolve_type_elements,
         },
         setup::utils::to_runtime_type_string,
@@ -492,10 +492,7 @@ fn resolve_runtime_props_from_type(
             }
         }
 
-        let required = match element.value {
-            ResolvedPropValue::TsPropertySignature(s) => !s.optional,
-            ResolvedPropValue::TsMethodSignature(s) => !s.optional,
-        };
+        let required = !element.is_optional();
 
         props.push(PropTypeData {
             key,

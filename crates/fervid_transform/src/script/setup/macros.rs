@@ -104,6 +104,12 @@ pub fn collect_macros(
                         continue;
                     };
 
+                    // Support `defineModel<TypeHere>`
+                    if callee_ident.sym == fervid_atom!("defineModel") {
+                        result.has_type_only_macros |= call_expr.type_args.is_some();
+                        continue;
+                    }
+
                     let is_define_props = callee_ident.sym == fervid_atom!("defineProps");
                     let is_define_emits = callee_ident.sym == fervid_atom!("defineEmits");
                     let is_with_defaults = callee_ident.sym == fervid_atom!("withDefaults");
@@ -144,6 +150,12 @@ pub fn collect_macros(
                 let Expr::Ident(callee_ident) = callee_expr.as_ref() else {
                     continue;
                 };
+
+                // Support `defineModel<TypeHere>`
+                if callee_ident.sym == fervid_atom!("defineModel") {
+                    result.has_type_only_macros |= call_expr.type_args.is_some();
+                    continue;
+                }
 
                 let is_define_props = callee_ident.sym == fervid_atom!("defineProps");
                 let is_define_emits = callee_ident.sym == fervid_atom!("defineEmits");
@@ -274,7 +286,14 @@ pub fn transform_script_setup_macro_expr(
             type_args: None,
         }))))
     } else if fervid_atom!("defineModel").eq(sym) {
-        process_define_model(call_expr, var_decl, sfc_object_helper, bindings_helper)
+        process_define_model(
+            call_expr,
+            var_decl,
+            sfc_object_helper,
+            bindings_helper,
+            setup_locals,
+            errors,
+        )
     } else if fervid_atom!("defineSlots").eq(sym) {
         process_define_slots(
             call_expr,

@@ -59,11 +59,11 @@ pub use fervid_core::*;
 pub use fervid_parser::SfcParseOptions;
 use fervid_parser::{ParseError, ParseErrorKind};
 use fervid_parser::{ParsedSfc, SfcParseFailure, parse_sfc_with_options};
-use fervid_transform::TransformAssetUrlsConfig;
 pub use fervid_transform::{
     PropsDestructureConfig, SetupBinding, TransformSfcOptions, style::should_transform_style_block,
     transform_sfc,
 };
+use fervid_transform::{TransformAssetUrlsConfig, transform_sfc_with_script_comments};
 use std::borrow::Cow;
 use swc_core::{
     common::{DUMMY_SP, FileName, SourceMap, sync::Lrc},
@@ -155,8 +155,8 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
         .id
         .map_or_else(|| compute_scope_id(source), Cow::into_owned);
 
-    let (swc_source_map, sfc) = match parsed {
-        Ok((source_map, parsed)) => (source_map, parsed.descriptor),
+    let (swc_source_map, parsed) = match parsed {
+        Ok(parsed) => parsed,
         Err(failure) => {
             if let Some(stopped_by) = failure.stopped_by {
                 return Err(CompileError::SfcParseStopped {
@@ -180,6 +180,7 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
             });
         }
     };
+    let sfc = parsed.descriptor;
     check_sfc_for_compile(&sfc)?;
 
     // Get the correct transforms
@@ -202,7 +203,16 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<CompileResult, C
         directive_transforms,
         node_transforms,
     };
-    let transform_result = transform_sfc(sfc, transform_options, &mut transform_errors);
+    let transform_result = transform_sfc_with_script_comments(
+        sfc,
+        transform_options,
+        parsed
+            .script_comments
+            .into_iter()
+            .map(|block| block.comments)
+            .collect(),
+        &mut transform_errors,
+    );
     all_errors.extend(transform_errors.into_iter().map(From::from));
 
     // Codegen
@@ -304,7 +314,16 @@ pub fn compile_sync_naive(source: &str, is_prod: bool) -> Result<String, String>
         directive_transforms: Default::default(),
         node_transforms: Default::default(),
     };
-    let transform_result = transform_sfc(sfc, transform_options, &mut transform_errors);
+    let transform_result = transform_sfc_with_script_comments(
+        sfc,
+        transform_options,
+        parsed
+            .script_comments
+            .into_iter()
+            .map(|block| block.comments)
+            .collect(),
+        &mut transform_errors,
+    );
 
     // Codegen
     let mut ctx = CodegenContext::with_bindings_helper(transform_result.bindings_helper);
