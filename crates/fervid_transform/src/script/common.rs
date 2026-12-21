@@ -71,6 +71,7 @@ pub fn categorize_expr(expr: &Expr, vue_user_imports: &VueImportAliases) -> Bind
 
                     if callee_ident_option == vue_user_imports.ref_import
                         || callee_ident_option == vue_user_imports.computed
+                        || callee_ident_option == vue_user_imports.to_ref
                     {
                         BindingTypes::SetupRef
                     } else if callee_ident_option == vue_user_imports.reactive {
