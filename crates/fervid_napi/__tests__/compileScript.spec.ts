@@ -1,6 +1,137 @@
 import { describe, test, expect } from 'vitest'
 import { assertCode, compile } from './utils'
 
+// https://github.com/vuejs/core/blob/7de9e41b61b2d890fd4be408068da75cbeb05709/packages/compiler-sfc/__tests__/compileScript.spec.ts#L922-L1073
+describe('SFC compile <script setup> > async/await detection', () => {
+  test('expression statement', () => {
+    assertAwaitDetection(`await foo`)
+  })
+  test('variable', () => {
+    assertAwaitDetection(`const a = 1 + (await foo)`)
+  })
+  test('ref', () => {
+    assertAwaitDetection(`let a = ref(1 + (await foo))`)
+  })
+  // https://github.com/vuejs/core/issues/4448
+  test('nested await', () => {
+    assertAwaitDetection(`await (await foo)`)
+    assertAwaitDetection(`await ((await foo))`)
+    assertAwaitDetection(`await (await (await foo))`)
+  })
+  // should prepend semicolon
+  test('nested leading await in expression statement', () => {
+    const code = assertAwaitDetection(`foo()\nawait 1 + await 2`)
+    // SWC terminates preceding statements; no extra leading semicolon needed
+    expect(code).toMatch(`foo();\n        (`)
+  })
+  // https://github.com/vuejs/core/issues/4596 should NOT prepend semicolon
+  test('single line conditions', () => {
+    const code = assertAwaitDetection(`if (false) await foo()`)
+    expect(code).not.toMatch(`if (false) ;(`)
+  })
+  test('nested statements', () => {
+    assertAwaitDetection(`if (ok) { await foo } else { await bar }`)
+  })
+  // https://github.com/vuejs/core/issues/15495
+  test('await in switch case', () => {
+    const code = assertAwaitDetection(`switch (a) {
+        case 1:
+          foo()
+          await bar()
+      }`)
+    expect(code).toMatch(/foo\(\);\s*\(/)
+  })
+  // https://github.com/vuejs/core/issues/15495
+  test('await in switch case nested in a block', () => {
+    const code = assertAwaitDetection(`if (a) {
+        switch (b) {
+          case 1:
+            qux()
+            await bar()
+        }
+      }`)
+    expect(code).toMatch(/qux\(\);\s*\(/)
+  })
+  test('multiple `if` nested statements', () => {
+    assertAwaitDetection(`if (ok) {
+        let a = 'foo'
+        await 0 + await 1
+        await 2
+      } else if (a) {
+        await 10
+        if (b) {
+          await 0 + await 1
+        } else {
+          let a = 'foo'
+          await 2
+        }
+        if (b) {
+          await 3
+          await 4
+        }
+      } else {
+        await 5
+      }`)
+  })
+  test('multiple `if while` nested statements', () => {
+    assertAwaitDetection(`if (ok) {
+        while (d) {
+          await 5
+        }
+        while (d) {
+          await 5
+          await 6
+          if (c) {
+            let f = 10
+            10 + await 7
+          } else {
+            await 8
+            await 9
+          }
+        }
+      }`)
+  })
+  test('multiple `if for` nested statements', () => {
+    assertAwaitDetection(`if (ok) {
+        for (let a of [1,2,3]) {
+          await a
+        }
+        for (let a of [1,2,3]) {
+          await a
+          await a
+        }
+      }`)
+  })
+  test('should ignore await inside functions', () => {
+    // function declaration
+    assertAwaitDetection(`async function foo() { await bar }`, false)
+    // function expression
+    assertAwaitDetection(`const foo = async () => { await bar }`, false)
+    // object method
+    assertAwaitDetection(`const obj = { async method() { await bar }}`, false)
+    // class method
+    assertAwaitDetection(`const cls = class Foo { async method() { await bar }}`, false)
+  })
+  // https://github.com/vuejs/core/issues/15465
+  test('await statements after a nested block should be separated', async () => {
+    const { content } = compile(
+      `<script setup>
+        if (true) {
+          if (false) {}
+          await Promise.resolve(1)
+          await Promise.resolve(2)
+        }
+        </script>`,
+      { genDefaultAs: '_sfc_' },
+    )
+    const component = new Function('_withAsyncContext', `${content.replace(/^import .*\n/, '')};return _sfc_`)(
+      (getAwaitable: () => unknown) => [getAwaitable(), () => {}],
+    )
+    // Fervid omits an empty setup return object
+    await expect(component.setup({}, { expose() {} })).resolves.toBeUndefined()
+  })
+})
+
 describe('SFC compile <script setup>', () => {
   // https://github.com/vuejs/core/blob/530d9ec5f69a39246314183d942d37986c01dc46/packages/compiler-sfc/__tests__/compileScript.spec.ts#L16-L52
   test('should expose top level declarations', () => {
@@ -329,3 +460,14 @@ describe('SFC genDefaultAs', () => {
     // })
   // })
 })
+
+function assertAwaitDetection(code: string, shouldAsync = true) {
+  const { content, errors } = compile(`<script setup>${code}</script>`)
+  expect(errors).toEqual([])
+  // Keep context-restoration gap active while checking remaining output too
+  if (shouldAsync) expect.soft(content).toMatch(`let __temp, __restore`)
+  expect(content).toMatch(`${shouldAsync ? `async ` : ``}setup (`)
+  if (!shouldAsync) expect(content).not.toMatch('async setup (')
+  assertCode(content)
+  return content
+}

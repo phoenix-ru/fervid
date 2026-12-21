@@ -105,6 +105,8 @@ flags! {
         WithDirectives,
         #[strum(serialize = "_withMemo")]
         WithMemo,
+        #[strum(serialize = "_withAsyncContext")]
+        WithAsyncContext,
     }
 }
 

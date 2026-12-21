@@ -1,5 +1,5 @@
 use define_props_destructure::transform_destructured_props;
-use fervid_core::{BindingTypes, IntoIdent, TemplateGenerationMode, fervid_atom};
+use fervid_core::{BindingTypes, IntoIdent, TemplateGenerationMode, VueImports, fervid_atom};
 use macros::VarDeclHelper;
 use swc_core::{
     common::{DUMMY_SP, Span},
@@ -36,7 +36,7 @@ pub(super) mod macros;
 mod utils;
 
 use self::{
-    await_detection::detect_await_module_item,
+    await_detection::transform_setup_awaits,
     hoisted_references::SetupLocalNames,
     macros::{postprocess_macros, transform_script_setup_macro_expr},
 };
@@ -65,15 +65,6 @@ pub fn transform_and_record_script_setup(
     let mut sfc_object_helper = SfcExportedObjectHelper::default();
 
     let mut setup_body_stmts = Vec::<Stmt>::new();
-
-    // Detect `await` usage
-    for module_item in script_setup.body.iter() {
-        if sfc_object_helper.is_async_setup {
-            break;
-        }
-
-        sfc_object_helper.is_async_setup |= detect_await_module_item(module_item);
-    }
 
     // Go over the whole script setup: process all the statements and declarations
     for module_item in script_setup.body {
@@ -153,6 +144,11 @@ pub fn transform_and_record_script_setup(
 
     // Post-process macros, e.g. merge models to `props` and `emits`
     postprocess_macros(ctx, &mut sfc_object_helper);
+
+    sfc_object_helper.is_async_setup = transform_setup_awaits(&mut setup_body_stmts);
+    if sfc_object_helper.is_async_setup {
+        ctx.bindings_helper.helper(VueImports::WithAsyncContext);
+    }
 
     // Add `__expose()` in non-inline mode when user did not call `defineExpose()`
     // https://github.com/vuejs/core/blob/664d2e553d8622bbdeae6bc02836233f6113eb4e/packages/compiler-sfc/src/compileScript.ts#L966-L969
