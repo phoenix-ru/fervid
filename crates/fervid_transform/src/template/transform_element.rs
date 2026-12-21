@@ -435,7 +435,12 @@ fn resolve_component_setup_reference(
         // TODO I am not sure about `Imported` though,
         // the official compiler sees them as if `SetupMaybeRef` and transforms.
         let is_props_binding = matches!(found.binding_type, BindingTypes::Props);
-        if !matches!(found.binding_type, BindingTypes::Component) {
+        if matches!(found.binding_type, BindingTypes::Component) {
+            let name = found.sym.to_owned();
+            ctx.bindings_helper
+                .used_bindings
+                .insert(name, BindingTypes::Component);
+        } else {
             // Use root scope, because static components are resolved using setup bindings
             ctx.bindings_helper.transform_expr(&mut resolved_to, 0);
         }

@@ -396,19 +396,23 @@ impl CodegenContext {
 
         // https://github.com/vuejs/core/blob/530d9ec5f69a39246314183d942d37986c01dc46/packages/compiler-sfc/src/compileScript.ts#L826-L844
         for binding in all_bindings {
+            // Skip if TS and the import is unused
+            if is_ts
+                && matches!(
+                    binding.binding_type,
+                    BindingTypes::Imported | BindingTypes::Component
+                )
+                && !self
+                    .bindings_helper
+                    .used_bindings
+                    .contains_key(&binding.sym)
+            {
+                continue;
+            }
+
             match binding.binding_type {
                 // `get smth() { return smth }`
                 BindingTypes::Imported => {
-                    // Skip if TS and binding is unused
-                    if is_ts
-                        && !self
-                            .bindings_helper
-                            .used_bindings
-                            .contains_key(&binding.sym)
-                    {
-                        continue;
-                    }
-
                     let ident = Ident {
                         span: DUMMY_SP,
                         ctxt: Default::default(),

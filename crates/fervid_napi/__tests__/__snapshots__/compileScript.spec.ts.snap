@@ -380,6 +380,28 @@ export default {
 "
 `;
 
+exports[`SFC compile <script setup> > inlineTemplate mode > referencing scope components and directives 1`] = `
+"import ChildComp from './Child.vue';
+import SomeOtherComp from './Other.vue';
+import vMyDir from './my-dir';
+import { createElementBlock as _createElementBlock, createElementVNode as _createElementVNode, createVNode as _createVNode, Fragment as _Fragment, openBlock as _openBlock, resolveDirective as _resolveDirective, unref as _unref, withDirectives as _withDirectives } from "vue";
+export default {
+    __name: "anonymous",
+    setup () {
+        return (_ctx, _cache)=>(_openBlock(), _createElementBlock(_Fragment, null, [
+                _withDirectives(_createElementVNode("div", null, null, 512), [
+                    [
+                        _unref(vMyDir)
+                    ]
+                ]),
+                _createVNode(ChildComp),
+                _createVNode(SomeOtherComp)
+            ], 64));
+    }
+};
+"
+`;
+
 exports[`SFC compile <script setup> > should expose top level declarations 1`] = `
 "import { xx } from './x';
 let aa = 1;

@@ -244,6 +244,31 @@ describe('SFC compile <script setup>', () => {
 
     assertCode(content)
   })
+
+  describe('inlineTemplate mode', () => {
+    test('referencing scope components and directives', () => {
+      const { content } = compile(
+        `
+        <script setup>
+        import ChildComp from './Child.vue'
+        import SomeOtherComp from './Other.vue'
+        import vMyDir from './my-dir'
+        </script>
+        <template>
+          <div v-my-dir></div>
+          <ChildComp/>
+          <some-other-comp/>
+        </template>
+        `,
+        { inlineTemplate: true },
+      )
+      expect(content).toMatch('[\n                        _unref(vMyDir)\n                    ]')
+      expect.soft(content).toMatch('_createVNode(ChildComp)')
+      // kebab-case component support
+      expect.soft(content).toMatch('_createVNode(SomeOtherComp)')
+      assertCode(content)
+    })
+  })
 })
 
 describe('SFC analyze <script> bindings', () => {

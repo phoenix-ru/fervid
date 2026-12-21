@@ -167,7 +167,7 @@ pub fn register_import(
             .setup_bindings
             .push(SetupBinding::new_spanned(
                 local.to_owned(),
-                BindingTypes::Imported,
+                binding_type,
                 ident_span,
             ))
     } else if should_include_binding {
