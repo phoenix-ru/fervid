@@ -81,14 +81,8 @@ napi-test:
 # Bump `@fervid/napi` version and stage a commit. `new_version` is a parameter of `pnpm version`
 napi-version new_version:
     cd {{justfile_directory()}}/crates/fervid_napi && \
-    pnpm version {{new_version}} && \
-    pnpm run version && \
-    VERSION=$(node -p "require('./package.json').version") && \
-    jq --arg v "$VERSION" '.optionalDependencies |= with_entries(.value = $v)' package.json > tmp && mv tmp package.json && \
-    pnpm i && \
-    git add package.json && \
-    git add npm/*/package.json && \
-    git add pnpm-lock.yaml
+    pnpm version {{new_version}} --no-git-tag-version && \
+    git add package.json
 
 # Commit staged NAPI changes from `napi-version` with a message which would trigger CI release
 napi-publish-commit:
