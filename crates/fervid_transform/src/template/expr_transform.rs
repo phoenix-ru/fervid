@@ -8,9 +8,10 @@ use swc_core::{
             ArrayPat, ArrowExpr, ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget,
             AssignTargetPat, BindingIdent, BlockStmt, CallExpr, Callee, ComputedPropName, CondExpr,
             Decl, Expr, ExprOrSpread, FunctionBody, Ident, IdentName, KeyValuePatProp,
-            KeyValueProp, Lit, MemberExpr, MemberProp, Null, ObjectLit, ObjectPat, ObjectPatProp,
-            OptChainBase, Pat, Prop, PropName, PropOrSpread, SimpleAssignTarget, Stmt, Str,
-            TsKeywordType, TsKeywordTypeKind, TsType, TsTypeAnn, UnaryOp, UpdateExpr, UpdateOp,
+            KeyValueProp, Lit, MemberExpr, MemberProp, NewExpr, Null, ObjectLit, ObjectPat,
+            ObjectPatProp, OptChainBase, ParenExpr, Pat, Prop, PropName, PropOrSpread,
+            SimpleAssignTarget, Stmt, Str, TsKeywordType, TsKeywordTypeKind, TsType, TsTypeAnn,
+            UnaryOp, UpdateExpr, UpdateOp,
         },
         visit::{VisitMut, VisitMutWith},
     },
@@ -29,6 +30,10 @@ struct TransformVisitor<'s> {
     const_type: ConstantTypes,
     root_is_wrapped_identifier: bool,
     is_inline: bool,
+
+    // In `new Foo` - only applies to an immediate Ident,
+    // tagged template, TS non-null or instantiation (Box<string>)
+    in_constructor_callee: bool,
 
     /// In ({ x } = y)
     is_in_destructure_assign: bool,
@@ -197,6 +202,7 @@ fn transform_expr_with_mode(
         const_type: ConstantTypes::CanStringify,
         root_is_wrapped_identifier: is_wrapped_identifier(expr),
         is_inline,
+        in_constructor_callee: false,
         is_in_assign_target: false,
         is_in_destructure_assign: false,
         is_v_model_transform,
@@ -228,6 +234,7 @@ fn transform_params(
         const_type: ConstantTypes::CanStringify,
         root_is_wrapped_identifier: false,
         is_inline,
+        in_constructor_callee: false,
         is_in_assign_target: false,
         is_in_destructure_assign: false,
         is_v_model_transform: false,
@@ -367,6 +374,8 @@ fn is_wrapped_identifier(expr: &Expr) -> bool {
 
 impl<'s> VisitMut for TransformVisitor<'s> {
     fn visit_mut_expr(&mut self, expr: &mut Expr) {
+        let is_constructor_callee = std::mem::take(&mut self.in_constructor_callee);
+
         // Inspect original nodes before rewriting identifiers into members or unref calls
         let pure_call = self.const_type != ConstantTypes::NotConstant
             && matches!(expr, Expr::Call(call)
@@ -561,6 +570,18 @@ impl<'s> VisitMut for TransformVisitor<'s> {
                 return;
             }
 
+            // These visit the receiver or tag first, before keys or substitutions
+            Expr::Member(_)
+            | Expr::TaggedTpl(_)
+            | Expr::TsNonNull(_)
+            | Expr::TsInstantiation(_)
+                if is_constructor_callee =>
+            {
+                self.in_constructor_callee = true;
+                expr.visit_mut_children_with(self);
+                return;
+            }
+
             // Identifier is what we need for the rest of the function
             Expr::Ident(ident_expr) => ident_expr,
 
@@ -588,7 +609,7 @@ impl<'s> VisitMut for TransformVisitor<'s> {
             IdentTransformStrategy::Unref => {
                 self.bindings_helper.vue_imports |= VueImports::Unref;
 
-                *expr = Expr::Call(CallExpr {
+                let unref = Expr::Call(CallExpr {
                     span,
                     ctxt: Default::default(),
                     callee: Callee::Expr(Box::new(Expr::Ident(
@@ -600,6 +621,15 @@ impl<'s> VisitMut for TransformVisitor<'s> {
                     }],
                     type_args: None,
                 });
+                // new (_unref(Foo)).Bar()
+                *expr = if is_constructor_callee {
+                    Expr::Paren(ParenExpr {
+                        span,
+                        expr: Box::new(unref),
+                    })
+                } else {
+                    unref
+                };
             }
 
             IdentTransformStrategy::Prefix(prefix) => {
@@ -630,6 +660,13 @@ impl<'s> VisitMut for TransformVisitor<'s> {
                 *expr = Expr::Member(member_expr);
             }
         }
+    }
+
+    fn visit_mut_new_expr(&mut self, expr: &mut NewExpr) {
+        self.in_constructor_callee = true;
+        expr.callee.visit_mut_with(self);
+        expr.args.visit_mut_with(self);
+        expr.type_args.visit_mut_with(self);
     }
 
     fn visit_mut_member_expr(&mut self, n: &mut MemberExpr) {
