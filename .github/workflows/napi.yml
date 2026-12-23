@@ -23,8 +23,8 @@ on:
   pull_request: null
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, '@fervid/napi@') && 'release' || 'ci' }}
+  cancel-in-progress: ${{ !startsWith(github.event.head_commit.message, '@fervid/napi@') }}
 
 defaults:
   run:
@@ -301,12 +301,14 @@ jobs:
         env:
           FERVID_TEST_FORCE_WASI: error
 
-  publish:
-    name: Publish
+  package-bindings:
+    name: Assemble npm packages
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
+      contents: read
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      tag: ${{ steps.pack.outputs.tag }}
     needs:
       - test-windows-binding
       - test-linux-binding
@@ -339,29 +341,94 @@ jobs:
           name: playground-artifact-wasm
           path: ${{ env.WORKING_DIR_PATH }}/npm/wasm32-wasi
           if-no-files-found: error
-      - name: Publish
-        if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Pack release artifacts
+        id: pack
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && startsWith(github.event.head_commit.message, '@fervid/napi@') }}
         run: |
-          npm config set provenance true
-          if git log -1 --pretty=%B | grep "^@fervid/napi@[0-9]\+\.[0-9]\+\.[0-9]\+$";
-          then
-            echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >> ~/.npmrc
-            npm publish --access public
-          elif git log -1 --pretty=%B | grep "^@fervid/napi@[0-9]\+\.[0-9]\+\.[0-9]\+";
-          then
-            echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >> ~/.npmrc
-            npm publish --tag next --access public
-          else
-            echo "Not a release, skipping publish"
+          version=$(node -p "require('./package.json').version")
+          if [[ $(git log -1 --format=%s) != "@fervid/napi@$version" ]]; then
+            echo "::error::Release commit must match package.json: @fervid/napi@$version"
+            exit 1
           fi
+          tag=latest
+          if [[ "$version" == *-* ]]; then tag=next; fi
+
+          pnpm napi prepublish --no-gh-release --skip-optional-publish
+
+          # Skip freebsd-x64 because it's not built yet
+          npm pkg delete 'optionalDependencies.@fervid/napi-freebsd-x64'
+          mkdir release-artifacts
+          for package in ./npm/*; do
+            if [[ "$package" == ./npm/freebsd-x64 ]]; then continue; fi
+            node -e '
+              const { existsSync } = require("node:fs");
+              const { resolve } = require("node:path");
+              const dir = process.argv[1];
+              for (const file of require(resolve(dir, "package.json")).files) {
+                if (!existsSync(resolve(dir, file))) throw new Error(`Missing ${dir}/${file}`);
+              }
+            ' "$package"
+            npm pack --ignore-scripts --pack-destination release-artifacts "$package"
+          done
+          npm pack --ignore-scripts --pack-destination release-artifacts .
+          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+      - name: Upload release artifacts
+        if: steps.pack.outputs.version != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: npm-release-artifacts
+          path: ${{ env.WORKING_DIR_PATH }}/release-artifacts/*.tgz
+          if-no-files-found: error
+
+  stage-npm:
+    name: Stage npm release
+    needs: package-bindings
+    if: needs.package-bindings.outputs.version != ''
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: npm-release-artifacts
+          path: release-artifacts
+      - name: Stage platform packages, then the root package
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.package-bindings.outputs.version }}
+          TAG: ${{ needs.package-bindings.outputs.tag }}
+        run: |
+          stage_package() {
+            local artifact="$1" package status
+            package=$(tar -xOf "$artifact" package/package.json |
+              node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).name")
+            status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              "https://registry.npmjs.org/${package/\//%2f}/$VERSION")
+            case "$status" in
+              200) echo "$package@$VERSION is already public" ;;
+              404) npm stage publish "$artifact" --access public --tag "$TAG" ;;
+              *) echo "::error::npm returned HTTP $status for $package@$VERSION"; return 1 ;;
+            esac
+          }
+
+          for artifact in release-artifacts/fervid-napi-*-"$VERSION".tgz; do
+            stage_package "$artifact"
+          done
+          stage_package "release-artifact/fervid-napi-$VERSION.tgz"
 
   playground-build:
     name: Build playground
     needs:
-      - publish
+      - package-bindings
 
     env:
       PLAYGROUND_DIR_PATH: ${{ github.workspace }}/node/playground
