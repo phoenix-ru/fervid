@@ -299,7 +299,7 @@ jobs:
       - name: Test bindings
         run: pnpm test
         env:
-          NAPI_RS_FORCE_WASI: error
+          FERVID_TEST_FORCE_WASI: error
 
   publish:
     name: Publish
