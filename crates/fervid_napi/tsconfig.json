@@ -12,6 +12,6 @@
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true
   },
-  "include": ["__tests__/**/*.ts", "benchmark/**/*.mts", "vitest.config.ts"],
+  "include": ["__tests__/**/*.ts", "benchmark/**/*.mts", "vitest.config.mts"],
   "exclude": ["node_modules", "artifacts", "npm", "coverage"]
 }

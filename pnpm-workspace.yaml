@@ -26,7 +26,7 @@ allowBuilds:
   esbuild: false
 overrides:
   typescript: 5.9.3
-  '@types/node': ^24.19.2
+  '@types/node': ^26.6.12
   '@emnapi/core': ^1.11.3
   '@emnapi/runtime': ^1.11.3
   ajv@>=6.0.0 <6.15.0: ^6.15.0
@@ -35,3 +35,10 @@ overrides:
   minimatch@>=9.0.0 <9.0.9: ^9.0.9
   minimatch@>=10.0.0 <10.2.6: ^10.2.6
   tmp@<0.2.7: ^0.2.7
+  cross-spawn@>=7.0.0 <7.1.1: ^7.1.1
+  css-what@>=2.0.0 <8.1.0: ^8.1.0
+  domutils@>=1.0.0 <=4.0.2: ^4.1.0
+  esbuild@<=0.24.2: ^0.25.0
+  vite@<=6.4.3: ^6.4.4
+  vite@>=4.0.0 <6.4.6: ^6.4.6
+  zod@<4.6.6: ^4.6.6
