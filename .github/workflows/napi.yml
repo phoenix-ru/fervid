@@ -420,10 +420,10 @@ jobs:
             esac
           }
 
-          for artifact in release-artifacts/fervid-napi-*-"$VERSION".tgz; do
+          for artifact in ./release-artifacts/fervid-napi-*-"$VERSION".tgz; do
             stage_package "$artifact"
           done
-          stage_package "release-artifacts/fervid-napi-$VERSION.tgz"
+          stage_package "./release-artifacts/fervid-napi-$VERSION.tgz"
 
   playground-build:
     name: Build playground
