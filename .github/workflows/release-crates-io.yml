@@ -1,0 +1,56 @@
+name: Release on crates.io
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release-crates-io
+  cancel-in-progress: false
+
+env:
+  # Cargo publishes these in dependency order
+  CRATES: >-
+    -p fervid_core -p fervid_css -p fervid_parser
+    -p fervid_transform -p fervid_codegen -p fervid
+
+jobs:
+  verify:
+    name: Verify packages
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # Sync with rust-toolchain.toml
+          toolchain: 1.99.0
+      - name: Cache rust artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Package and build without uploading
+        run: cargo publish --dry-run --locked $CRATES
+
+  publish:
+    name: Publish to crates.io
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # Sync with rust-toolchain.toml
+          toolchain: 1.99.0
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish
+        run: cargo publish --locked --no-verify $CRATES
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
