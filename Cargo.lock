@@ -912,7 +912,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fervid"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "fervid_codegen",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "fervid_codegen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fervid_core",
  "fervid_transform",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "fervid_core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "enum-as-inner",
  "flagset",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "fervid_css"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fervid_core",
  "swc_core",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "fervid_napi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fervid",
  "fervid_codegen",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "fervid_parser"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fervid_core",
  "fxhash",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "fervid_transform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "enum_dispatch",
  "fervid_core",
@@ -1050,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "fervid_wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fervid",
  "swc_core",

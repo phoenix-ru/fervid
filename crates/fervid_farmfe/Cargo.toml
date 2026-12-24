@@ -3,8 +3,8 @@ name = "farm_plugin_vue_fervid"
 description = "Vue SFC compiler written in Rust"
 version = "0.0.0"
 edition = "2024"
-authors = ["Marsel Shaikhin <phoenix.apps@yahoo.com>"]
-repository = "https://github.com/phoenix-ru/rust-vue-compiler"
+authors = ["Marsel Shaikhin <phoenix.apps@proton.me>"]
+repository = "https://github.com/phoenix-ru/fervid"
 license = "Apache-2.0"
 
 [lib]
@@ -14,5 +14,5 @@ crate-type = ["cdylib", "rlib"]
 farmfe_core = { version = "=2.2.0" }
 farmfe_toolkit_plugin_types = { version = "=2.0.1" }
 farmfe_macro_plugin = { version = "=2.0.0" }
-fervid = { path = "../fervid", version = "0.2" }
+fervid = { path = "../fervid", version = "0.3.0" }
 fxhash = { workspace = true }

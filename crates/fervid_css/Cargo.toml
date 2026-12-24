@@ -1,9 +1,9 @@
 [package]
 name = "fervid_css"
 description = "Transformer for Vue `<style>` blocks"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-authors = ["Marsel Shaikhin <phoenix.apps@yahoo.com>"]
+authors = ["Marsel Shaikhin <phoenix.apps@proton.me>"]
 repository = "https://github.com/phoenix-ru/fervid"
 license = "Apache-2.0"
 keywords = ["vue", "css", "style", "compiler", "transformer"]
@@ -14,7 +14,7 @@ keywords = ["vue", "css", "style", "compiler", "transformer"]
 # cssparser = "0.29.6"
 # lightningcss = { version = "1.0.0-alpha.44", git = "https://github.com/phoenix-ru/lightningcss.git", features = ["visitor"] }
 # parcel_selectors = { version = "0.26.0", git = "https://github.com/phoenix-ru/lightningcss.git" }
-fervid_core = { path="../fervid_core", version = "0.2" }
+fervid_core = { path="../fervid_core", version = "0.3.0" }
 swc_css_ast = "28"
 swc_css_codegen = "28"
 swc_css_parser = "28"

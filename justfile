@@ -90,6 +90,23 @@ napi-publish-commit:
     VERSION=$(node -p "require('./package.json').version") && \
     git commit -m "@fervid/napi@$VERSION"
 
+# --- Crates ---
+
+# Bump the Rust crates that share `fervid`'s version and stage the result, e.g. `just crates-version 0.3.0`
+crates-version new_version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{justfile_directory()}}
+    new={{quote(new_version)}}
+    old=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/fervid/Cargo.toml)
+    # Package versions, then requirements on sibling crates (`*` stays)
+    sed -i -E \
+        -e "s/^version = \"${old//./\\.}\"\$/version = \"$new\"/" \
+        -e "s/^(fervid[a-z_]* *= *\{.*version *= *\")[0-9][^\"]*\"/\1$new\"/" \
+        crates/*/Cargo.toml
+    cargo update --workspace --quiet
+    git add -- crates/*/Cargo.toml Cargo.lock
+
 # --- Other ---
 
 # Run spell check across the project using cspell

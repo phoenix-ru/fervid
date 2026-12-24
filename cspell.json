@@ -209,7 +209,8 @@
     "munder",
     "munderover",
     "selectedcontent",
-    "solidcolor"
+    "solidcolor",
+    "pipefail"
   ],
   "ignorePaths": [
     ".github/**",

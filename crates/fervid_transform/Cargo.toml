@@ -1,9 +1,9 @@
 [package]
 name = "fervid_transform"
 description = "Transformations for the fervid crate"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-authors = ["Marsel Shaikhin <phoenix.apps@yahoo.com>"]
+authors = ["Marsel Shaikhin <phoenix.apps@proton.me>"]
 repository = "https://github.com/phoenix-ru/fervid"
 license = "Apache-2.0"
 
@@ -11,8 +11,8 @@ license = "Apache-2.0"
 
 [dependencies]
 flagset = { workspace = true }
-fervid_core = { path="../fervid_core", version = "0.2" }
-fervid_css = { path="../fervid_css", version = "0.2" }
+fervid_core = { path="../fervid_core", version = "0.3.0" }
+fervid_css = { path="../fervid_css", version = "0.3.0" }
 fxhash = { workspace = true }
 phf = { workspace = true }
 smallvec = { workspace = true }
